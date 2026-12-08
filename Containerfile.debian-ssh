@@ -1,4 +1,4 @@
-FROM ghcr.io/bootcrew/debian-bootc@sha256:e7883e77d35e0202fd36f828195a5c2dcedf69412902558fc692ab4af4588d85
+FROM ghcr.io/bootcrew/debian-bootc@sha256:db96b60552041f33043c3b064421479365efc0ece43fbb10e1795e8e7268b94c
 
 # Initialize dpkg/apt structure that's missing from the base image
 RUN mkdir -p /var/lib/dpkg/status.d \
