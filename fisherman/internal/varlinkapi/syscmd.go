@@ -22,6 +22,10 @@ type CmdOpts struct {
 	// Quiet keeps the command's stderr out of the returned error. Set it on
 	// every command that takes a secret.
 	Quiet bool
+	// Env adds KEY=VALUE entries to the command's environment, on top of
+	// fishermand's own. Never a secret: a process's environment is readable
+	// in /proc, and it is not redacted anywhere.
+	Env []string
 }
 
 // Commander is the one seam the real executor runs host programs through:
@@ -39,10 +43,15 @@ type Commander interface {
 // plus the tail of stderr unless the command was Quiet. It never carries
 // the arguments: they name devices, slots and paths, and the failed event
 // shows the message to the user.
+//
+// Log is the longer record for fishermand's journal, never for the user:
+// the last stderrLogLines lines of stderr, at most stderrLogBytes bytes.
+// It is empty when the command was Quiet.
 type CmdError struct {
 	Name   string
 	Err    error
 	Stderr string
+	Log    string
 }
 
 func (e *CmdError) Error() string {
@@ -66,7 +75,16 @@ func (systemCommander) Run(ctx context.Context, name string, args []string, o Cm
 	// *exec.Cmd has no context, so rebuild it with one: SIGTERM first, then
 	// the kill after cancelGrace.
 	hc := runner.HostCommand(name, args...)
+	if len(o.Env) > 0 {
+		// flatpak-spawn --host does not pass the sandbox's environment on:
+		// the extra entries travel as --env= flags there, and as cmd.Env
+		// otherwise.
+		hostName, hostArgs := runner.HostArgsWithEnv(name, args, o.Env)
+		hc = runner.WrappedCommand(hostName, hostArgs...)
+		hc.Env = append(os.Environ(), o.Env...)
+	}
 	cmd := exec.CommandContext(ctx, hc.Args[0], hc.Args[1:]...)
+	cmd.Env = hc.Env
 	if hc.Err != nil {
 		cmd.Err = hc.Err
 	}
@@ -84,6 +102,7 @@ func (systemCommander) Run(ctx context.Context, name string, args []string, o Cm
 		}
 		if !o.Quiet {
 			ce.Stderr = tail(stderr.String())
+			ce.Log = tailLines(stderr.String(), stderrLogLines, stderrLogBytes)
 		}
 		return nil, ce
 	}
@@ -98,6 +117,35 @@ func tail(s string) string {
 		last = last[len(last)-300:]
 	}
 	return last
+}
+
+// stderrLogLines and stderrLogBytes bound CmdError.Log.
+const (
+	stderrLogLines = 60
+	stderrLogBytes = 16 << 10
+)
+
+// tailLines keeps the last n lines of s that say something, at most max
+// bytes counted from the end. A carriage return ends a line too: progress
+// output redraws itself with it.
+func tailLines(s string, n, max int) string {
+	var keep []string
+	for _, l := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		if l = strings.TrimRight(l, " \t"); strings.TrimSpace(l) != "" {
+			keep = append(keep, l)
+		}
+	}
+	if len(keep) > n {
+		keep = keep[len(keep)-n:]
+	}
+	out := strings.Join(keep, "\n")
+	if len(out) > max {
+		out = out[len(out)-max:]
+		if i := strings.IndexByte(out, '\n'); i >= 0 {
+			out = out[i+1:]
+		}
+	}
+	return out
 }
 
 // SystemCommander runs the real programs.

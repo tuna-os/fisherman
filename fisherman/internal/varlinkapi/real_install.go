@@ -351,8 +351,9 @@ func (c *installRun) partition(ctx context.Context) error {
 	}
 	args = append(args, disk)
 	c.rep.Progress(StepPartition, 10, "Copying the installer image")
-	out, err := c.runCmd(ctx, CmdOpts{}, "systemd-repart", args...)
+	out, err := c.runCmd(ctx, CmdOpts{Env: repartEnv}, "systemd-repart", args...)
 	if err != nil {
+		c.logStderr("systemd-repart", err)
 		return c.stepFail(err, ReasonRepartError, ActionRetry, "systemd-repart failed")
 	}
 	var created []reparted
@@ -365,6 +366,32 @@ func (c *installRun) partition(ctx context.Context) error {
 	}
 	c.rep.Progress(StepPartition, 100, "")
 	return nil
+}
+
+// repartEnv makes systemd-repart say what it does, on its stderr. The
+// failed event carries only the last line, and on Snapper (tunaOS#5593) that
+// was "Informing kernel about changed partitions..." with no reason after
+// it; the lines before a failure go to the journal (logStderr). The target
+// is explicit: a program with no controlling terminal reads
+// systemd.log_target= from the kernel command line, which could send the
+// lines to the kernel log instead.
+var repartEnv = []string{"SYSTEMD_LOG_LEVEL=debug", "SYSTEMD_LOG_TARGET=console"}
+
+// logStderr writes the last lines a failed program printed to fishermand's
+// journal at warning level, one record per line, so the reason a one-line
+// message leaves out is on record. Nothing for a Quiet command: CmdError.Log
+// is empty then.
+func (c *installRun) logStderr(name string, err error) {
+	var ce *CmdError
+	if !errors.As(err, &ce) || ce.Log == "" {
+		return
+	}
+	log := c.r.logger()
+	lines := strings.Split(ce.Log, "\n")
+	log.Warn(name+" failed; its last stderr lines follow", "step", c.step, "exit", ce.Err.Error(), "lines", len(lines))
+	for _, l := range lines {
+		log.Warn(name+" stderr", "line", l)
+	}
 }
 
 // assignPartitions maps the partitions repart created to their roles by the
