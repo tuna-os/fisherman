@@ -299,8 +299,8 @@ The wire has no offline-media field: the medium is the install source.
 | `tpm2_enroll` | Checks that repart sealed the TPM2 token. |
 | `mount` | Opens the root, gives each copied filesystem a new UUID (vfat, ext4, btrfs, xfs), then mounts root, /boot and the ESP. A btrfs seed flag is cleared. |
 | `install_os` | Checks for a deployment and a pristine machine-id. |
-| `configure` | `systemd-firstboot --root`, `useradd`, the password hash, autologin (GDM), privacy. Applied to every deployment. |
-| `post_fixups` | `internal/postfix`: references rewritten, live entry (`medium-live`, `tunaos.live`) and the medium sysext removed, `rd.luks.uuid` and crypttab, root grown. |
+| `configure` | `systemd-firstboot --root`, `useradd`, the password hash, autologin (GDM), privacy. Applied to every deployment; seeds minimal `passwd`/`group`/`shadow` and uses `/run/current-system/sw/bin/bash` and `tmpfiles.d` `d` when a NixOS composefs deployment starts with an uninitialized `/etc`. |
+| `post_fixups` | `internal/postfix`: references rewritten, live entry (`medium-live`, `tunaos.live`), `EFI/Linux/medium-live` and the medium sysext removed, `rd.luks.uuid` and crypttab (skipped on UKI-only ESPs so `systemd-gpt-auto-generator` + TPM2 unlock the root), root grown. |
 | `bootloader` | `efibootmgr` entry for shim, when efivars exist. |
 | `finalize` | Unmount, close LUKS, remove the scratch tree. |
 

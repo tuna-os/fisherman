@@ -901,3 +901,167 @@ func TestRealInstallFinalizeCheckFailsClosed(t *testing.T) {
 		t.Fatalf("Install = %v, want the cryptsetup failure", err)
 	}
 }
+
+// TestRealInstallIcefishComposefsUKI exercises a 2-partition (ESP + ext4 root)
+// composefs UKI medium with an uninitialized /etc (no /etc/passwd, /etc/group,
+// /etc/shadow, or /etc/skel): the sealed UKI entry stays untouched without
+// rd.luks.uuid or /etc/crypttab, medium-live artifacts are removed, and the
+// user account lands in state/deploy/<digest>/etc with wheel and the NixOS shell.
+func TestRealInstallIcefishComposefsUKI(t *testing.T) {
+	fx := newInstallFixture(t, true)
+	const (
+		ukiPath = "EFI/Linux/bootc/bootc_composefs-abc123.efi"
+		ukiConf = "title Icefish 26.11\nefi /EFI/Linux/bootc/bootc_composefs-abc123.efi\nsort-key icefish\nversion 1\n"
+		espDev  = "/dev/fake1p2"
+		rootDev = "/dev/fake1p3"
+		depDir  = "state/deploy/abc123/"
+	)
+	keep := map[string]string{}
+	var mntRoot, mntEFI string
+	fx.cmd.hook = func(_ context.Context, name string, args []string, _ CmdOpts) ([]byte, error, bool) {
+		switch name {
+		case "sfdisk":
+			disk := args[len(args)-1]
+			if strings.HasSuffix(disk, "fakemed") {
+				return []byte(fmt.Sprintf(`{"partitiontable":{"label":"gpt","sectorsize":512,"firstlba":2048,"lastlba":6291422,"partitions":[
+ {"node":%q,"start":2048,"size":204800,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"AAAAAAAA-0000-4000-8000-000000000001","name":"EFI-SYSTEM"},
+ {"node":%q,"start":206848,"size":5560000,"type":"4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709","uuid":"AAAAAAAA-0000-4000-8000-000000000002","name":"root"}]}}`,
+					fx.cmd.mediumNode(1), fx.cmd.mediumNode(2))), nil, true
+			}
+			return nil, nil, false
+		case "lsblk":
+			if len(args) > 0 && args[0] == "-rno" {
+				return []byte("fakemed\n"), nil, true
+			}
+			return nil, nil, false
+		case "systemd-repart":
+			var defs string
+			for _, a := range args {
+				if v, ok := strings.CutPrefix(a, "--definitions="); ok {
+					defs = v
+				}
+			}
+			return []byte(fmt.Sprintf(`[
+{"type":"esp","label":"EFI-SYSTEM","uuid":"u1","partno":1,"file":"%[1]s/01-copy.conf","node":%[2]q,"activity":"create"},
+{"type":"root-x86-64","label":"root","uuid":"u2","partno":2,"file":"%[1]s/02-copy.conf","node":%[3]q,"activity":"create"}]`, defs, espDev, rootDev)), nil, true
+		case "blkid":
+			dev := args[len(args)-1]
+			want := args[2]
+			if want == "TYPE" {
+				if dev == espDev {
+					return []byte("vfat\n"), nil, true
+				}
+				return []byte("ext4\n"), nil, true
+			}
+			fx.cmd.mu.Lock()
+			fx.cmd.uuidCalls[dev]++
+			suffix := map[bool]string{true: "OLD", false: "NEW"}[fx.cmd.uuidCalls[dev]%2 == 1]
+			fx.cmd.mu.Unlock()
+			if dev == espDev {
+				return []byte("ABCD-" + suffix + "\n"), nil, true
+			}
+			return []byte("root-" + suffix + "\n"), nil, true
+		case "mount":
+			dev, dir := args[0], args[1]
+			w := func(rel, text string) {
+				p := filepath.Join(dir, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if dev == espDev {
+				mntEFI = dir
+				w("EFI/systemd/systemd-bootx64.efi", "sd-boot")
+				w("EFI/BOOT/BOOTX64.EFI", "fallback")
+				w(ukiPath, "sealed-uki")
+				w("EFI/Linux/medium-live/boot.efi", "live-uki")
+				w("EFI/Linux/medium-live/boot.efi.d/live.addon.efi", "live-addon")
+				w("loader/entries/bootc_composefs-abc123.conf", ukiConf)
+				w("loader/entries/medium-live.conf", "title TunaOS Live\nefi /EFI/Linux/medium-live/boot.efi\n")
+			} else {
+				mntRoot = dir
+				w("usr/lib/os-release", "NAME=\"Icefish\"\nID=nixos\nVARIANT_ID=icefish\n")
+				w(depDir+"etc/containers/policy.json", "{}\n")
+				w("state/os/default/var/lib/extensions/medium-sysinstall.raw", "sysext")
+				if err := os.Symlink("/var/lib/icefish/machine-id", filepath.Join(dir, depDir+"etc/machine-id")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil, nil, true
+		case "umount":
+			if mntRoot != "" && mntEFI != "" && len(keep) == 0 {
+				snap := func(base, prefix string) {
+					_ = filepath.Walk(base, func(p string, fi os.FileInfo, err error) error {
+						if err != nil || fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+							return nil
+						}
+						rel, _ := filepath.Rel(base, p)
+						b, _ := os.ReadFile(p)
+						keep[prefix+rel] = string(b)
+						return nil
+					})
+				}
+				snap(mntRoot, "")
+				snap(mntEFI, "efi/")
+			}
+			return nil, nil, true
+		}
+		return nil, nil, false
+	}
+
+	// Point mediumRoot at fakemed2.
+	fx.cmd.mediumNode(2)
+	if err := os.WriteFile(fx.real.CmdlinePath, []byte("root=UUID=0b0b0b0b-0000-4000-8000-000000000002 ro tunaos.live\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(fx.root, "dev/disk/by-uuid/0b0b0b0b-0000-4000-8000-000000000002"))
+	if err := os.Symlink(fx.cmd.mediumNode(2), filepath.Join(fx.root, "dev/disk/by-uuid/0b0b0b0b-0000-4000-8000-000000000002")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fx.cmd.mediumNode(2), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := fixturePlan(Encryption{Type: "tpm2_luks"})
+	if err := fx.real.Install(context.Background(), plan, &recReporter{}); err != nil {
+		t.Fatalf("Install: %v\n%s", err, fx.cmd.normalized())
+	}
+
+	if got := keep["efi/loader/entries/bootc_composefs-abc123.conf"]; got != ukiConf {
+		t.Errorf("UKI BLS entry was rewritten:\n%s", got)
+	}
+	if got := keep["efi/"+ukiPath]; got != "sealed-uki" {
+		t.Errorf("UKI binary = %q, want sealed-uki", got)
+	}
+	if _, ok := keep[depDir+"etc/crypttab"]; ok {
+		t.Errorf("crypttab must not be written for a UKI-only ESP")
+	}
+	for _, gone := range []string{
+		"efi/loader/entries/medium-live.conf",
+		"efi/EFI/Linux/medium-live/boot.efi",
+		"efi/EFI/Linux/medium-live/boot.efi.d/live.addon.efi",
+		"state/os/default/var/lib/extensions/medium-sysinstall.raw",
+	} {
+		if _, ok := keep[gone]; ok {
+			t.Errorf("medium-only file %s survived", gone)
+		}
+	}
+	for _, want := range []string{depDir + "etc/passwd", depDir + "etc/group", depDir + "etc/shadow"} {
+		if _, ok := keep[want]; !ok {
+			t.Errorf("missing %s on target", want)
+		}
+	}
+	if tmp := keep[depDir+"etc/tmpfiles.d/tunaos-home-ada.conf"]; !strings.Contains(tmp, "d /home/ada 0700 ada ada -") {
+		t.Errorf("tmpfiles = %q", tmp)
+	}
+	cmds := fx.cmd.normalized()
+	if !strings.Contains(cmds, "--shell /run/current-system/sw/bin/bash") || !strings.Contains(cmds, "--groups wheel") {
+		t.Errorf("useradd flags missing NixOS shell or wheel:\n%s", cmds)
+	}
+	if strings.Contains(cmds, "efibootmgr") {
+		t.Errorf("efibootmgr must not run without shim:\n%s", cmds)
+	}
+}
