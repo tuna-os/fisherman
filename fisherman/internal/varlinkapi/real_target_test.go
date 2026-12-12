@@ -138,3 +138,36 @@ func writeAccountFiles(t *testing.T, dep, group string) {
 		t.Fatal(err)
 	}
 }
+
+func TestConfigureTargetNixOSComposefs(t *testing.T) {
+	fx := newInstallFixture(t, false)
+	root := filepath.Join(fx.work, "install-1", "mnt", "root")
+	dep := filepath.Join(root, "state/deploy/abc123")
+	if err := os.MkdirAll(filepath.Join(dep, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(fx.root, "etc/os-release"), "NAME=\"Icefish\"\nID=nixos\n")
+	if _, err := fx.real.configureTarget(context.Background(), root, []string{dep},
+		TargetConfig{User: &User{Username: "alice", Password: ptr(Secret("icefish pw 1"))}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := readFile(t, filepath.Join(dep, "etc/passwd")); !strings.Contains(got, ":/home/alice:/run/current-system/sw/bin/bash\n") {
+		t.Errorf("passwd = %q", got)
+	}
+	for _, rel := range []string{"etc/passwd", "etc/group", "etc/shadow"} {
+		if _, err := os.Stat(filepath.Join(dep, rel)); err != nil {
+			t.Errorf("missing seeded %s: %v", rel, err)
+		}
+	}
+	if group := readFile(t, filepath.Join(dep, "etc/group")); !strings.Contains(group, "wheel:x:1:alice\n") {
+		t.Errorf("group = %q, want alice in wheel", group)
+	}
+	if shadow := readFile(t, filepath.Join(dep, "etc/shadow")); !strings.Contains(shadow, "\nalice:$6$") {
+		t.Errorf("shadow = %q, want hashed password for alice", shadow)
+	}
+	tmpfiles := readFile(t, filepath.Join(dep, "etc/tmpfiles.d/tunaos-home-alice.conf"))
+	if !strings.Contains(tmpfiles, "d /home/alice 0700 alice alice -") || strings.Contains(tmpfiles, "/etc/skel") {
+		t.Errorf("NixOS without /etc/skel must use 'd', got:\n%s", tmpfiles)
+	}
+}

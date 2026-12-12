@@ -1229,7 +1229,7 @@ func (c *installRun) bootloader(ctx context.Context) error {
 		return nil
 	}
 	_, err := c.runCmd(ctx, CmdOpts{}, "efibootmgr", "--create", "--disk", c.plan.Disk.Path,
-		"--part", strconv.Itoa(c.espPartNo), "--label", bootLabel(c.deployments), "--loader", c.report.Loader)
+		"--part", strconv.Itoa(c.espPartNo), "--label", bootLabel(append(slices.Clone(c.deployments), filepath.Join("/", c.r.Root))), "--loader", c.report.Loader)
 	if err != nil {
 		// The disk still boots from the removable path; do not fail a
 		// finished install for NVRAM trouble.
@@ -1244,7 +1244,8 @@ const defaultBootLabel = "TunaOS"
 
 // bootLabel is the firmware entry label: NAME of the installed image's
 // os-release (etc first, then usr/lib, as systemd reads them), so a Bonito
-// install boots an entry called "Bonito". The image's branding check
+// install boots an entry called "Bonito". The caller puts the running system,
+// which the install copies, last: a composefs state directory has no /usr. The image's branding check
 // (tunaos-branding-contract boot.efi) fails on any other label.
 func bootLabel(deployments []string) string {
 	for _, d := range deployments {

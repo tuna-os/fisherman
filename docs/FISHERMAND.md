@@ -343,8 +343,8 @@ image (ESP, /boot, root).
 | `tpm2_enroll` | Checks that repart sealed the TPM2 token. |
 | `mount` | Opens the root, gives each copied filesystem a new UUID (vfat, ext4, btrfs, xfs), then mounts root, /boot and the ESP. A btrfs seed flag is cleared. |
 | `install_os` | Checks for a deployment and a pristine machine-id. |
-| `configure` | `systemd-firstboot --root`, the user account (written into `/etc` directly), the password hash, the live session's desktop session, autologin (GDM), privacy. Applied to every deployment. |
-| `post_fixups` | `internal/postfix`: references rewritten, live entry (`medium-live`, `tunaos.live`) and the medium sysext removed, `rd.luks.uuid` and crypttab, `root=UUID=` on a boot entry that has no `root=`, root grown. |
+| `configure` | `systemd-firstboot --root`, the user account (written into `/etc` directly), the password hash, the live session's desktop session, autologin (GDM), privacy. Applied to every deployment. On NixOS (Icefish), a deployment with no account files gets minimal ones first, the shell is `/run/current-system/sw/bin/bash`, and the home directory does not come from `/etc/skel`. |
+| `post_fixups` | `internal/postfix`: references rewritten, live entry (`medium-live`, `tunaos.live`) and the medium sysext removed, also `EFI/Linux/medium-live`, `rd.luks.name` and crypttab, `root=UUID=` on a boot entry that has no `root=`, root grown. An ESP that boots only UKIs gets no LUKS options and no crypttab: the command line is sealed in the UKI, and `systemd-gpt-auto-generator` opens the root with the TPM2 token or a passphrase. |
 | `bootloader` | On a systemd-boot copy whose medium ships a distro shim, puts shim and the signed systemd-boot in `EFI/BOOT` ([SECURITY.md](../SECURITY.md#secure-boot)). Then an `efibootmgr` entry for shim, when efivars exist. |
 | `finalize` | Unmount, close LUKS, remove the scratch tree. |
 
