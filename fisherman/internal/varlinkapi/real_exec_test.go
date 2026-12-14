@@ -995,7 +995,14 @@ func TestRealInstallIcefishComposefsUKI(t *testing.T) {
 			if mntRoot != "" && mntEFI != "" && len(keep) == 0 {
 				snap := func(base, prefix string) {
 					_ = filepath.Walk(base, func(p string, fi os.FileInfo, err error) error {
-						if err != nil || fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+						if err != nil {
+							// Skip an unreadable entry without aborting the
+							// snapshot; the keep assertions below fail if a
+							// needed file was not captured. SkipDir on an
+							// Lstat/ReadDir error skips only this entry.
+							return filepath.SkipDir
+						}
+						if fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
 							return nil
 						}
 						rel, _ := filepath.Rel(base, p)
