@@ -43,7 +43,7 @@ const cleanupTimeout = 3 * time.Minute
 //	configure        ConfigureTarget: locale, keymap, time zone, hostname,
 //	                 the user account (systemd-firstboot --root, useradd)
 //	post_fixups      internal/postfix: references rewritten, live entry gone,
-//	                 rd.luks.uuid and crypttab, the root grown
+//	                 rd.luks.name and crypttab, the root grown
 //	bootloader       the firmware boot entry (efibootmgr)
 //	finalize         unmount, close the LUKS volume, drop the temporary state
 //
