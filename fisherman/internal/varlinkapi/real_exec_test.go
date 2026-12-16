@@ -524,8 +524,8 @@ func TestRealInstallFixups(t *testing.T) {
 	if got := keep[dep+"etc/crypttab"]; !strings.Contains(got, "UUID=99999999-aaaa-bbbb-cccc-dddddddddddd") || !strings.Contains(got, "tpm2-device=auto") {
 		t.Errorf("crypttab = %q", got)
 	}
-	if got := keep["boot/loader/entries/ostree-1.conf"]; !strings.Contains(got, "rd.luks.uuid=99999999") || !strings.Contains(got, "root=UUID=root-NEW") {
-		t.Errorf("entry = %q: want the new root UUID and rd.luks.uuid", got)
+	if got := keep["boot/loader/entries/ostree-1.conf"]; !strings.Contains(got, "rd.luks.name=99999999") || !strings.Contains(got, "root=UUID=root-NEW") {
+		t.Errorf("entry = %q: want the new root UUID and rd.luks.name", got)
 	}
 	if got := keep[dep+"etc/fstab"]; strings.Contains(got, "OLD") || !strings.Contains(got, "boot-NEW") {
 		t.Errorf("fstab = %q", got)

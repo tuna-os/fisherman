@@ -114,7 +114,7 @@ func TestApplyGrubLayout(t *testing.T) {
 	}
 	for _, want := range []string{
 		"root=UUID=" + newRoot,
-		"rd.luks.uuid=" + luks,
+		"rd.luks.name=" + luks + "=root",
 		"rd.luks.options=" + luks + "=tpm2-device=auto,discard",
 	} {
 		if !strings.Contains(string(b), want) {
@@ -156,7 +156,7 @@ func TestApplyGrubLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "luks-" + luks + " UUID=" + luks + " none tpm2-device=auto,discard\n"
+	want := "root UUID=" + luks + " none tpm2-device=auto,discard\n"
 	if string(crypttab) != want {
 		t.Errorf("crypttab = %q, want %q", crypttab, want)
 	}
@@ -194,7 +194,7 @@ func TestApplySystemdLayout(t *testing.T) {
 	}
 
 	// gpt-auto entries carry no root= karg (dakota#1920): they still gain
-	// rd.luks.uuid, and the entry is otherwise untouched.
+	// rd.luks.name, and the entry is otherwise untouched.
 	entry := filepath.Join(root, "efi", "loader", "entries", "ostree-1-sd.conf")
 	b, err := os.ReadFile(entry)
 	if err != nil {
@@ -203,8 +203,8 @@ func TestApplySystemdLayout(t *testing.T) {
 	if strings.Contains(string(b), "root=") {
 		t.Errorf("gpt-auto entry gained a root= karg:\n%s", b)
 	}
-	if !strings.Contains(string(b), "rd.luks.uuid="+luks) {
-		t.Errorf("gpt-auto entry misses rd.luks.uuid:\n%s", b)
+	if !strings.Contains(string(b), "rd.luks.name="+luks+"=root") {
+		t.Errorf("gpt-auto entry misses rd.luks.name:\n%s", b)
 	}
 	if !strings.Contains(string(b), "rd.luks.options="+luks+"=discard") {
 		t.Errorf("no-TPM entry wants plain discard:\n%s", b)
@@ -242,8 +242,8 @@ func TestEnsureLUKSOptsIdempotent(t *testing.T) {
 		t.Errorf("second run touched %v", touched)
 	}
 	b, _ := os.ReadFile(entry)
-	if n := strings.Count(string(b), "rd.luks.uuid="); n != 1 {
-		t.Errorf("rd.luks.uuid appears %d times:\n%s", n, b)
+	if n := strings.Count(string(b), "rd.luks.name="); n != 1 {
+		t.Errorf("rd.luks.name appears %d times:\n%s", n, b)
 	}
 }
 
