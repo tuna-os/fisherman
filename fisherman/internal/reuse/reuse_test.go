@@ -62,9 +62,13 @@ type fakeHost struct {
 	// copyUses is what the copy takes from free space while it runs, and
 	// copyKeeps what it still holds after.
 	copyUses, copyKeeps uint64
-	events              []progress.SourceReuseEvent
-	resolve             probe.ReuseSource
-	revParse            []string // successive answers of ostree rev-parse
+	// copying is set while the fake copy holds copyUses; peakStats counts
+	// the Statfs calls the sampler makes in that window.
+	copying   bool
+	peakStats int
+	events    []progress.SourceReuseEvent
+	resolve   probe.ReuseSource
+	revParse  []string // successive answers of ostree rev-parse
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
@@ -138,9 +142,21 @@ func (h *fakeHost) call(name string, args ...string) ([]byte, error) {
 	case strings.HasPrefix(line, "bootc image copy-to-storage --source"):
 		h.mu.Lock()
 		h.free -= h.copyUses
+		h.copying, h.peakStats = true, 0
 		h.mu.Unlock()
-		time.Sleep(5 * time.Millisecond)
+		// Hold the peak until the sampler has seen it (scratch and store),
+		// not for a fixed time: on a loaded machine the 1ms ticker can miss
+		// a short window, and the measured peak is then only copyKeeps.
+		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			h.mu.Lock()
+			seen := h.peakStats >= 2
+			h.mu.Unlock()
+			if seen {
+				break
+			}
+		}
 		h.mu.Lock()
+		h.copying = false
 		h.free += h.copyUses - h.copyKeeps
 		h.mu.Unlock()
 		return nil, nil
@@ -157,6 +173,9 @@ func (h *fakeHost) env() Env {
 		Statfs: func(path string) (uint64, uint64, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if h.copying {
+				h.peakStats++
+			}
 			return h.free, 1, nil
 		},
 		Root:     h.root,
