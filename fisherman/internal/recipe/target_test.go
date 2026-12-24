@@ -19,6 +19,9 @@ func TestCheckTarget(t *testing.T) {
 	with := func(f func(*TargetFacts)) *TargetFacts { t := ok(); f(t); return t }
 	auto := Recipe{Disk: "/dev/sda", Filesystem: "xfs"}
 	withVar := Recipe{Disk: "/dev/sda", Filesystem: "xfs", VarDisk: &VarDiskSpec{Disk: "/dev/sdb"}}
+	sdboot := Recipe{Disk: "/dev/sda", Filesystem: "xfs", Bootloader: "systemd"}
+	generic := Recipe{Disk: "/dev/sda", Filesystem: "xfs", GenericImage: true}
+	grub2 := Recipe{Disk: "/dev/sda", Filesystem: "xfs", Bootloader: "grub2"}
 	manual := Recipe{CustomMounts: []CustomMount{{Partition: "/dev/sda2", Target: "/", Fstype: "xfs"}}}
 
 	tests := []struct {
@@ -44,8 +47,11 @@ func TestCheckTarget(t *testing.T) {
 
 		// The explicit override covers too_small and uefi, and nothing else.
 		{"override too_small", auto, []string{"too_small"}, with(func(f *TargetFacts) { f.TooSmall = true }), nil, true, nil},
-		{"override uefi", auto, []string{"uefi"}, ok(), nil, false, nil},
-		{"override does not reach the hard errors", auto, []string{"too_small", "uefi"},
+		{"override uefi", sdboot, []string{"uefi"}, ok(), nil, false, nil},
+		{"override uefi, genericImage", generic, []string{"uefi"}, ok(), nil, false, nil},
+		{"override uefi cannot reach grub2", auto, []string{"uefi"}, ok(), nil, false, []string{":firmware_not_uefi"}},
+		{"override uefi cannot reach explicit grub2", grub2, []string{"uefi"}, ok(), nil, false, []string{":firmware_not_uefi"}},
+		{"override does not reach the hard errors", sdboot, []string{"too_small", "uefi"},
 			with(func(f *TargetFacts) { f.BootDisk, f.ReadOnly, f.TooSmall = true, true, true }), nil, false,
 			[]string{"disk:disk_boot_disk", "disk:disk_read_only"}},
 		{"override does not reach not_disk", auto, []string{"too_small", "uefi"},
@@ -53,8 +59,11 @@ func TestCheckTarget(t *testing.T) {
 
 		// A loop device is an image for another machine: this machine's
 		// firmware does not matter. probe never marks one too small.
-		{"loop device on a bios host", auto, nil, with(func(f *TargetFacts) { f.Loop = true }), nil, false, nil},
-		{"loop device that holds the system", auto, nil,
+		{"loop device on a bios host", sdboot, nil, with(func(f *TargetFacts) { f.Loop = true }), nil, false, nil},
+		{"loop device on a bios host, genericImage", generic, nil, with(func(f *TargetFacts) { f.Loop = true }), nil, false, nil},
+		{"loop device on a bios host, grub2", auto, nil, with(func(f *TargetFacts) { f.Loop = true }), nil, false,
+			[]string{":firmware_not_uefi"}},
+		{"loop device that holds the system", sdboot, nil,
 			with(func(f *TargetFacts) { f.Loop, f.BootDisk = true, true }), nil, false, []string{"disk:disk_boot_disk"}},
 
 		{"varDisk eligible", withVar, nil, ok(), with(func(f *TargetFacts) { f.Device = "/dev/sdb" }), true, nil},
@@ -71,6 +80,7 @@ func TestCheckTarget(t *testing.T) {
 			[]string{"varDisk.disk:var_disk_same_as_disk"}},
 
 		{"manual layout: no disk verdict, firmware still applies", manual, nil, nil, nil, false, []string{":firmware_not_uefi"}},
+		{"manual grub2 layout, override uefi", manual, []string{"uefi"}, nil, nil, false, []string{":firmware_not_uefi"}},
 		{"manual layout on uefi", manual, nil, nil, nil, true, nil},
 		{"missing disk is Problems' to report", auto, nil, nil, nil, true, nil},
 	}

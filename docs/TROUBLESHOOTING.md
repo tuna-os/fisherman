@@ -43,7 +43,7 @@ The fields you need most:
 | `system.ram_bytes` | MemTotal, in bytes |
 | `system.cpu_threads`, `system.cpu_cores` | hardware threads and physical cores |
 | `system.uefi` | the machine booted through UEFI |
-| `system.meets_requirements`, `system.unmet` | `unmet` lists `ram` (less than 3.8 GB, `probe.MinRAMBytes`), `cpu` (fewer than 2 cores) and `uefi`. Only `uefi` stops the install (`firmware_not_uefi`, which `override` can accept); `ram` and `cpu` are advice for the frontend |
+| `system.meets_requirements`, `system.unmet` | `unmet` lists `ram` (less than 3.8 GB, `probe.MinRAMBytes`), `cpu` (fewer than 2 cores) and `uefi`. Only `uefi` stops the install (`firmware_not_uefi`, which `override` can accept for systemd-boot and `genericImage` recipes, not for grub2); `ram` and `cpu` are advice for the frontend |
 | `live.is_live` | the machine booted from live media, so an empty `image` installs the running image |
 | `offline.stores` | the offline image stores fisherman found on the host |
 

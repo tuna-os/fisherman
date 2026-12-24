@@ -1806,6 +1806,9 @@ func runWithSubsteps(cmd *exec.Cmd) error {
 	// with no clue (el10-kde bootc-install failure, GH matrix 20260724T1619).
 	const tailN = 15
 	tail := make([]string, 0, tailN)
+	// bootupctl dumps its whole command after grub2-install fails, which
+	// pushes grub2-install's own reason out of the tail (#565).
+	var grubCause []string
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -1825,6 +1828,12 @@ func runWithSubsteps(cmd *exec.Cmd) error {
 				}
 				tail = append(tail, line)
 			}
+			if strings.Contains(line, "grub2-install: ") || strings.Contains(line, "grub-install: ") {
+				grubCause = append(grubCause, line)
+				if len(grubCause) > 3 {
+					grubCause = grubCause[1:]
+				}
+			}
 			// Detect bootc / ostree / podman progress keywords and emit substep.
 			if sub := ClassifyLine(line); sub != "" && sub != lastSubstep {
 				lastSubstep = sub
@@ -1836,6 +1845,10 @@ func runWithSubsteps(cmd *exec.Cmd) error {
 	err := cmd.Wait()
 	pw.Close()
 	<-done
+	if err != nil && len(grubCause) > 0 {
+		// First: the error event cuts a long message at its end.
+		err = fmt.Errorf("%w — grub-install reported: %s", err, strings.Join(grubCause, " / "))
+	}
 	if err != nil && len(tail) > 0 {
 		return fmt.Errorf("%w — last output:\n  %s", err, strings.Join(tail, "\n  "))
 	}
