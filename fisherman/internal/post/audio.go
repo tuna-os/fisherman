@@ -1,6 +1,7 @@
 package post
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -361,18 +362,16 @@ func getDeviceDescription(kind, name string) string {
 	if err != nil {
 		return name // fallback to raw name
 	}
-	// Simple extraction: find the description near our device name
-	lines := strings.Split(string(out), "\n")
-	found := false
-	for _, line := range lines {
-		if strings.Contains(line, name) {
-			found = true
-		}
-		if found && strings.Contains(line, "description") {
-			val := extractPwValue(line)
-			if val != "" {
-				return val
-			}
+	var devices []struct {
+		Name        string `json:"name"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(out, &devices); err != nil {
+		return name
+	}
+	for _, d := range devices {
+		if d.Name == name && d.Description != "" {
+			return d.Description
 		}
 	}
 	return name

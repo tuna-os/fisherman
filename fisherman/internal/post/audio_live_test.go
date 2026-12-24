@@ -9,6 +9,7 @@ package post
 // the WirePlumber restart can be asserted.
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -92,11 +93,11 @@ const pactlSourcesShort = "0\talsa_input.pci-0000_c5_00.6.analog-stereo\tFamily 
 const pactlSinksJSON = `[
   {
     "name": "alsa_output.pci-0000_c5_00.6.analog-stereo",
-    "description" = "Family 17h/19h HD Audio Controller Analog Stereo"
+    "description": "Family 17h/19h HD Audio Controller Analog Stereo"
   },
   {
     "name": "alsa_output.pci-0000_c5_00.6.iec958-stereo",
-    "description" = "S/PDIF Digital Output"
+    "description": "S/PDIF Digital Output"
   }
 ]
 `
@@ -104,7 +105,7 @@ const pactlSinksJSON = `[
 const pactlSourcesJSON = `[
   {
     "name": "alsa_input.pci-0000_c5_00.6.analog-stereo",
-    "description" = "Family 17h/19h HD Audio Controller Analog Stereo"
+    "description": "Family 17h/19h HD Audio Controller Analog Stereo"
   }
 ]
 `
@@ -339,5 +340,43 @@ func TestGetDeviceDescription_UnknownDevice(t *testing.T) {
 	got := getDeviceDescription("sink", "alsa_output.something-else")
 	if got != "alsa_output.something-else" {
 		t.Errorf("getDeviceDescription = %q, want raw name for unknown device", got)
+	}
+}
+
+func TestPactlJSONFixturesAreValid(t *testing.T) {
+	for name, fixture := range map[string]string{"sinks": pactlSinksJSON, "sources": pactlSourcesJSON} {
+		if !json.Valid([]byte(fixture)) {
+			t.Errorf("pactl %s fixture is not valid JSON", name)
+		}
+	}
+}
+
+func TestGetDeviceDescription_JSONShapes(t *testing.T) {
+	const name = "alsa_output.pci-0000_c5_00.6.analog-stereo"
+	const desc = "Family 17h/19h HD Audio Controller Analog Stereo"
+
+	for _, tc := range []struct {
+		label, out, want string
+	}{
+		{"single line", `[{"index":0,"name":"` + name + `","description":"` + desc + `"}]`, desc},
+		{"pretty-printed", pactlSinksJSON, desc},
+		{"name is a prefix of another device", `[
+  {"name": "` + name + `.2", "description": "Other Device"},
+  {"name": "` + name + `", "description": "` + desc + `"}
+]`, desc},
+		{"only a longer name present", `[{"name":"` + name + `.2","description":"Other Device"}]`, name},
+		{"empty description", `[{"name":"` + name + `","description":""}]`, name},
+		{"malformed JSON", `[{"name":"` + name + `","description":"` + desc + `"`, name},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			setupAudioMock(t, &audioExecMock{
+				byKey: map[string]*audioCmd{
+					"pactl --format=json list sinks": {out: []byte(tc.out)},
+				},
+			})
+			if got := getDeviceDescription("sink", name); got != tc.want {
+				t.Errorf("getDeviceDescription = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
