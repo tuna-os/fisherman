@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 const (
@@ -39,18 +40,36 @@ const (
 	alphabet = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 )
 
-// hashSetting matches a complete modular crypt(3) setting: a whitelisted
-// scheme id, a salt, and a hash ("$6$salt$hash", "$2b$rounds$salt+hash").
+// hashSetting matches a complete modular crypt(3) setting of a whitelisted
+// scheme, following each scheme's field layout in crypt(5). Every layout ends
+// in a hash field drawn from the crypt alphabet; hash lengths are not checked.
 // A plaintext password that merely starts with "$" (e.g. "$ecret$1") must
-// NOT match: it has no whitelisted id, so callers hash it in-process instead
-// of handing it to chpasswd -e verbatim (which would store the literal text
-// as the crypt field and lock the account).
-var hashSetting = regexp.MustCompile(`^\$(1|2|2a|2b|2x|2y|5|6|gy|y|7)\$[^$]+\$.+$`)
+// NOT match, so callers hash it in-process instead of handing it to
+// chpasswd -e verbatim (which would store the literal text as the crypt field
+// and lock the account). The same goes for a setting that stops before its
+// hash.
+var hashSetting = regexp.MustCompile(`^\$(?:` +
+	// MD5: salt, hash.
+	`1\$[^$]+` +
+	// SHA-256, SHA-512: optional rounds=N, salt, hash. A salt cannot hold
+	// "=", so a "rounds=N" field is never taken for the salt.
+	`|[56]\$(?:rounds=[0-9]+\$)?[^$=]+` +
+	// bcrypt: cost, then salt and hash in one field.
+	`|2[abxy]?\$[0-9]{2}` +
+	// yescrypt, gost-yescrypt: parameters, salt, hash.
+	`|g?y\$[./0-9A-Za-z]+\$[./0-9A-Za-z]+` +
+	// scrypt: 11 characters of parameters and the salt in one field, hash.
+	`|7\$[./0-9A-Za-z]{11,}` +
+	`)\$[./0-9A-Za-z]+$`)
 
 // IsHashSetting reports whether s looks like a complete pre-hashed crypt(3)
-// setting that chpasswd -e can consume verbatim.
+// setting that chpasswd -e can consume verbatim. A ':' (the shadow field
+// separator), whitespace or a control character anywhere disqualifies it.
 func IsHashSetting(s string) bool {
-	return hashSetting.MatchString(s)
+	forbidden := func(r rune) bool {
+		return r == ':' || unicode.IsSpace(r) || unicode.IsControl(r)
+	}
+	return !strings.ContainsFunc(s, forbidden) && hashSetting.MatchString(s)
 }
 
 // Hash returns a "$6$rounds=<HashRounds>$<salt>$<hash>" string for password
