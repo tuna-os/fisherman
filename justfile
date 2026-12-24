@@ -219,6 +219,10 @@ test-checks:
   #!/bin/bash
   bash tests/check-validation.sh
 
+# Fuzz the recipe parser for a bounded time (no real disk/VM required).
+fuzz-recipe FUZZTIME="30s":
+  cd fisherman && go test -run '^$' -fuzz '^FuzzParse$' -fuzztime "{{ FUZZTIME }}" ./internal/recipe
+
 # Verify installation partitions and basic structure
 verify-installation LOOPDEV COMPOSEFS LUKS_PASSPHRASE="":
   #!/bin/bash

@@ -25,28 +25,29 @@ import (
 // unknown exactly when the decoder would drop it. Data that is not a JSON
 // object, or does not parse, yields nil; Parse reports that.
 func UnknownFields(data []byte) []Problem {
+	if !json.Valid(data) {
+		return nil
+	}
 	var ps []Problem
-	unknownIn(data, reflect.TypeOf(Recipe{}), "", &ps)
+	unknownIn([]json.RawMessage{data}, reflect.TypeOf(Recipe{}), "", &ps)
 	return ps
 }
 
-func unknownIn(data []byte, t reflect.Type, path string, ps *[]Problem) {
+// unknownIn checks every value the recipe gives for one path. There is more
+// than one when a key is duplicated: the decoder applies each occurrence, so
+// each is checked, and a key is still reported once per path.
+func unknownIn(values []json.RawMessage, t reflect.Type, path string, ps *[]Problem) {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	data = bytes.TrimSpace(data)
-	kind := t.Kind()
-	if kind == reflect.Struct {
-		if len(data) == 0 || data[0] != '{' {
-			return
-		}
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(data, &obj); err != nil {
-			return
+	if kind := t.Kind(); kind == reflect.Struct {
+		members := map[string][]json.RawMessage{}
+		for _, v := range values {
+			addMembers(members, v)
 		}
 		fields := jsonFields(t)
-		keys := make([]string, 0, len(obj))
-		for k := range obj {
+		keys := make([]string, 0, len(members))
+		for k := range members {
 			keys = append(keys, k)
 		}
 		sort.Strings(keys)
@@ -61,19 +62,47 @@ func unknownIn(data []byte, t reflect.Type, path string, ps *[]Problem) {
 					fmt.Sprintf("unknown recipe field %q: this fisherman does not know it, and would ignore it", p)})
 				continue
 			}
-			unknownIn(obj[k], ft, p, ps)
+			unknownIn(members[k], ft, p, ps)
 		}
 	} else if kind == reflect.Slice || kind == reflect.Array {
-		if len(data) == 0 || data[0] != '[' {
-			return
+		var elems [][]json.RawMessage // elems[i] holds every value at index i
+		for _, v := range values {
+			var arr []json.RawMessage
+			if err := json.Unmarshal(v, &arr); err != nil {
+				continue // not an array: Parse reports that
+			}
+			for i, el := range arr {
+				if i == len(elems) {
+					elems = append(elems, nil)
+				}
+				elems[i] = append(elems[i], el)
+			}
 		}
-		var arr []json.RawMessage
-		if err := json.Unmarshal(data, &arr); err != nil {
-			return
-		}
-		for i, el := range arr {
+		for i, el := range elems {
 			unknownIn(el, t.Elem(), fmt.Sprintf("%s[%d]", path, i), ps)
 		}
+	}
+}
+
+// addMembers adds every member of the JSON object data to members, keeping
+// each occurrence of a duplicated key, which unmarshalling into a map would
+// not. Data that is not an object adds nothing. data must be valid JSON.
+func addMembers(members map[string][]json.RawMessage, data json.RawMessage) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return
+		}
+		key, ok := tok.(string)
+		var v json.RawMessage
+		if !ok || dec.Decode(&v) != nil {
+			return
+		}
+		members[key] = append(members[key], v)
 	}
 }
 

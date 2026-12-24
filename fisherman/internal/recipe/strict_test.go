@@ -20,6 +20,19 @@ func TestParseRejectsUnknownFields(t *testing.T) {
 	}
 }
 
+// encoding/json applies every occurrence of a duplicated key, so each one is
+// checked, not only the last (#568).
+func TestParseRejectsUnknownFieldInDuplicatedKey(t *testing.T) {
+	_, err := Parse([]byte(`{"user":{"pasword":"x"},"user":{}}`))
+	var p Problem
+	if !errors.As(err, &p) {
+		t.Fatalf("Parse error = %v, want a Problem", err)
+	}
+	if p.Code != CodeRecipeUnknownField || p.Field != "user.pasword" {
+		t.Errorf("problem = %+v, want %s at user.pasword", p, CodeRecipeUnknownField)
+	}
+}
+
 func TestUnknownFieldsPaths(t *testing.T) {
 	tests := []struct {
 		name string
@@ -38,6 +51,10 @@ func TestUnknownFieldsPaths(t *testing.T) {
 		{"removed Windows migration keys", `{"slurp":{"sourcePartition":"/dev/sda3","users":[]},"slurpWallpapers":true}`,
 			[]string{"slurp", "slurpWallpapers"}},
 		{"sorted, all reported", `{"zz":1,"aa":2,"user":{"x":1}}`, []string{"aa", "user.x", "zz"}},
+		{"every occurrence of a duplicated key", `{"user":{"zz":1},"user":{"aa":1},"user":{}}`,
+			[]string{"user.aa", "user.zz"}},
+		{"duplicated array, reported once per path", `{"customMounts":[{"fs":1}],"customMounts":[{"fs":2},{"ab":1}]}`,
+			[]string{"customMounts[0].fs", "customMounts[1].ab"}},
 		{"a misspelt extra is not dropped", `{"extras":{"printServices":true,"printService":true}}`,
 			[]string{"extras.printService"}},
 		// encoding/json matches keys without regard to case, so these are
