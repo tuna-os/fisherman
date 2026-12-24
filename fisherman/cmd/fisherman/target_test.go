@@ -97,14 +97,25 @@ func TestInstallProblemsTargetEligibility(t *testing.T) {
 		{"too small and bios, overridden", func() *recipe.Recipe {
 			r := base(small)
 			r.Override = []string{"too_small", "uefi"}
+			r.Bootloader = "systemd"
 			return r
 		}(), false, nil},
+		{"grub2 on bios, overridden", func() *recipe.Recipe {
+			r := base(good)
+			r.Override = []string{"uefi"}
+			return r
+		}(), false, []string{":firmware_not_uefi"}},
 		{"override cannot reach the boot disk", func() *recipe.Recipe {
 			r := base(live)
 			r.Override = []string{"too_small", "uefi"}
 			return r
 		}(), true, []string{"disk:disk_boot_disk"}},
-		{"small loop device on a bios host", base(loop), false, nil},
+		{"small loop device on a bios host", func() *recipe.Recipe {
+			r := base(loop)
+			r.Bootloader = "systemd"
+			return r
+		}(), false, nil},
+		{"grub2 to a loop device on a bios host", base(loop), false, []string{":firmware_not_uefi"}},
 		{"varDisk is a partition", func() *recipe.Recipe {
 			r := base(good)
 			r.VarDisk = &recipe.VarDiskSpec{Disk: part}

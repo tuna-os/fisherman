@@ -165,7 +165,7 @@ at.
 | the running system or the live medium is on it: it, or anything on it, is mounted at `/`, `/sysroot`, `/boot`, `/boot/efi`, `/efi`, `/usr`, `/var`, `/run/initramfs/live`, `/run/initramfs/isoscan` or `/run/media/iso` (`boot_disk`) | `disk_boot_disk` | `var_disk_boot_disk` | no |
 | the kernel reports it read-only (`read_only`) | `disk_read_only` | `var_disk_read_only` | no |
 | smaller than 50 GiB (`too_small`) | `disk_too_small` | does not apply | `"too_small"` |
-| the machine did not boot through UEFI (`system.unmet` has `uefi`) | `firmware_not_uefi`, with an empty `field` | | `"uefi"` |
+| the machine did not boot through UEFI (`system.unmet` has `uefi`) | `firmware_not_uefi`, with an empty `field` | | `"uefi"`, except for grub2 (below) |
 | `lsblk` failed, so there is no verdict | `disk_unverified` | `var_disk_unverified` | no |
 
 More than one verdict can apply to a disk; each is reported. `not_disk`
@@ -184,10 +184,21 @@ another machine. The other verdicts have no override. An install to the boot
 disk destroys the system that runs the installer, and an install to a
 partition or a read-only disk fails after the partition table is gone.
 
+**grub2 needs UEFI.** A grub2 install (`bootloader` empty or `"grub2"`,
+`genericImage` false, filesystem not `zfs`) on a machine that did not boot
+through UEFI is always `firmware_not_uefi`: on a disk, on a loop device, with
+`customMounts`, and with `"uefi"` in `override`. There, bootc runs
+`bootupctl backend install --auto`, which installs the BIOS component, and
+`grub2-install --target i386-pc` cannot embed it, because fisherman's layouts
+have no BIOS boot partition ("will not proceed with blocklists"). The install
+would fail only after the image was deployed. The `"uefi"` override and the
+loop-device exception below apply to systemd-boot and `genericImage` recipes.
+
 **Loop devices.** A whole loop device (`/dev/loopN`, an image file attached
 with `losetup`) is a valid target. The probe never offers one, but CI and
 image builds install to one. It is an image for another machine, so
-`too_small` and the firmware check do not apply to it. `boot_disk`,
+`too_small` and the firmware check do not apply to it (except for grub2,
+above). `boot_disk`,
 `read_only` and `not_disk` (a loop partition, `/dev/loop0p1`) do apply.
 
 **Manual layouts.** `customMounts` names partitions, not a disk, so there is
@@ -345,7 +356,7 @@ holds both fields.
 | `encryption.passphrase` | non-empty for a type with `needs_passphrase`, and free of control characters (it must be typeable at the boot unlock prompt) | `encryption_passphrase_required`, `encryption_passphrase_invalid` |
 | `disk` | required on the auto layout, and must exist. Full mode only. | `disk_required`, `disk_not_found` |
 | `disk` | an eligible target: a whole disk (symlinks resolved) that does not hold the running system, is writable and is at least 50 GiB. See [Target eligibility](#target-eligibility). Full mode only. | `disk_not_disk`, `disk_boot_disk`, `disk_read_only`, `disk_too_small`, `disk_unverified` |
-| (the machine) | booted through UEFI, unless the target is a loop device. Full mode only. | `firmware_not_uefi` |
+| (the machine) | booted through UEFI, unless the target is a loop device or `override` has `uefi`; neither exception applies to a [grub2 install](#target-eligibility). Full mode only. | `firmware_not_uefi` |
 | `override` | each entry is `too_small` or `uefi` | `override_unsupported` |
 | `diskIdentity` | absent, or at least one of `serial`, `wwn` and `sizeBytes`, with a `sizeBytes` that is not negative, and not with `customMounts` | `disk_identity_invalid` |
 | `diskIdentity` | each field that is set matches what the device `disk` names reports now. See [Disk identity](#disk-identity). Full mode only. | `disk_identity_mismatch` |
@@ -494,7 +505,7 @@ This section maps error codes to their causes and corrective actions. Each code 
 | `disk_read_only` | `disk` | The kernel reports the disk read-only | Remove the write protection, or choose another disk |
 | `disk_too_small` | `disk` | The disk is smaller than 50 GiB | Choose a larger disk, or add `"too_small"` to `override` |
 | `disk_unverified` | `disk` | `lsblk` failed, so fisherman cannot tell whether the disk is safe | Install `util-linux` on the host; read the message for the `lsblk` error |
-| `firmware_not_uefi` | (none) | The machine booted in BIOS (legacy) mode; fisherman installs UEFI boot loaders | Boot the installer in UEFI mode, or add `"uefi"` to `override` for a disk that another machine will boot |
+| `firmware_not_uefi` | (none) | The machine booted in BIOS (legacy) mode; fisherman installs UEFI boot loaders | Boot the installer in UEFI mode. For a systemd-boot or `genericImage` recipe only, `"uefi"` in `override` accepts a disk that another machine will boot |
 | `override_unsupported` | `override[i]` | The entry is not `too_small` or `uefi` | Remove it. The other target checks have no override |
 | `disk_identity_invalid` | `diskIdentity`, `diskIdentity.sizeBytes` | `diskIdentity` sets none of `serial`, `wwn` and `sizeBytes`, has a negative `sizeBytes`, or is given with `customMounts` | Copy the identity `fisherman plan --json` reports for the disk, or remove `diskIdentity` |
 | `disk_identity_mismatch` | `diskIdentity.serial`, `diskIdentity.wwn` or `diskIdentity.sizeBytes` | The device `disk` names now reports another serial, WWN or size than the recipe's `diskIdentity` (or reports none): it is not the disk the install was planned for. Full mode and the install only | Show the disk list again (`fisherman probe --json`), let the user confirm the disk, and plan again. There is no override |

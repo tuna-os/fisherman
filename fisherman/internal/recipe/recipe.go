@@ -123,7 +123,7 @@ type Recipe struct {
 	// values of Overrides ("too_small", "uefi"). They are the two checks
 	// about hardware policy rather than safety; the checks that protect
 	// data (the boot disk, a read-only disk, a path that is not a whole
-	// disk) cannot be overridden. See docs/VALIDATE.md, "Target eligibility".
+	// disk) cannot be overridden, nor can "uefi" for a grub2 install. See docs/VALIDATE.md, "Target eligibility".
 	Override []string `json:"override,omitempty"`
 	// CopyNetworkProfiles says whether the host's NetworkManager connection
 	// profiles (/etc/NetworkManager/system-connections/*.nmconnection: Wi-Fi

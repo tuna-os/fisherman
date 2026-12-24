@@ -1003,6 +1003,11 @@ func (r *Recipe) RecheckDiskIdentity(f *TargetFacts) []Problem {
 //   - smaller than the minimum, or a machine that did not boot through
 //     UEFI: an error unless the recipe lists it in `override`. Neither
 //     applies to a loop device, which is an image for another machine.
+//   - a grub2 install (not systemd-boot, not genericImage) on a machine
+//     that did not boot through UEFI: always an error, on a loop device
+//     and with `override` too. bootc runs `bootupctl backend install
+//     --auto`, which then installs the BIOS component, and grub2-install
+//     cannot embed it: the layouts have no BIOS boot partition (#565).
 //
 // disk and varDisk are nil when the recipe names none, or the path does not
 // exist (Problems has reported that).
@@ -1060,7 +1065,14 @@ func (r *Recipe) CheckTarget(disk, varDisk *TargetFacts, uefi bool) []Problem {
 			}
 		}
 	}
-	if !uefi && !loop && !r.Overridden(OverrideUEFI) {
+	switch grub2 := !r.UsesSystemdBoot() && !r.GenericImage; {
+	case uefi:
+	case grub2:
+		ps = append(ps, Problem{"", CodeFirmwareNotUEFI,
+			"this machine did not boot through UEFI, so a grub2 install would fail after the image is deployed: " +
+				"bootupd would run the BIOS grub2-install, which cannot embed without a BIOS boot partition. " +
+				"Boot the installer in UEFI mode (\"override\" does not apply to grub2)"})
+	case !loop && !r.Overridden(OverrideUEFI):
 		ps = append(ps, Problem{"", CodeFirmwareNotUEFI,
 			"this machine did not boot through UEFI, and fisherman installs UEFI boot loaders only " +
 				"(add \"uefi\" to \"override\" to install anyway, for a disk that another machine will boot)"})
