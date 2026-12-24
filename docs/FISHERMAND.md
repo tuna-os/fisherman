@@ -231,6 +231,7 @@ with commas, for example `no-tpm,existing-data`. `fishermand
 | `recovery-key-error` | `MakeRecoveryKey` and the enrolment of a recovery key fail with `ENODEV`. |
 | `enroll-error` | `Enroll` answers `PasswordIncorrect`. |
 | `not-live` | The daemon runs on an installed system: `live.isLive` is false. A frontend then offers images that need a download. |
+| `online-required` | No live image and no offline image: `live.isLive` is false, as in `not-live`. The installer's network walk uses this name. |
 | `handoff-error` | `Handoff` fails with `io.systemd.System` `EIO`. |
 | `handoff-migrate` | The daemon's takeover decision is `migrate`. |
 | `handoff-soft-reboot` | The daemon's takeover decision is `soft_reboot`. |

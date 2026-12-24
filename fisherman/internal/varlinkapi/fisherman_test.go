@@ -705,3 +705,18 @@ func TestNotLiveScenario(t *testing.T) {
 		t.Fatal("not-live: the probe says live")
 	}
 }
+
+// The installer's network walk names this scenario in its screen contract.
+func TestOnlineRequiredScenario(t *testing.T) {
+	sc, err := ParseScenario("online-required")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := NewMock(sc, 0).Probe(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Live.IsLive || pr.Live.LiveImage != nil {
+		t.Fatalf("online-required: live = %+v", pr.Live)
+	}
+}
