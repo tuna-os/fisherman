@@ -62,9 +62,12 @@ type fakeHost struct {
 	// copyUses is what the copy takes from free space while it runs, and
 	// copyKeeps what it still holds after.
 	copyUses, copyKeeps uint64
-	events              []progress.SourceReuseEvent
-	resolve             probe.ReuseSource
-	revParse            []string // successive answers of ostree rev-parse
+	// peakSeen, set while the copy holds its peak, is closed once Statfs
+	// has returned that free space for the scratch.
+	peakSeen chan struct{}
+	events   []progress.SourceReuseEvent
+	resolve  probe.ReuseSource
+	revParse []string // successive answers of ostree rev-parse
 }
 
 func newFakeHost(t *testing.T) *fakeHost {
@@ -138,8 +141,14 @@ func (h *fakeHost) call(name string, args ...string) ([]byte, error) {
 	case strings.HasPrefix(line, "bootc image copy-to-storage --source"):
 		h.mu.Lock()
 		h.free -= h.copyUses
+		seen := make(chan struct{})
+		h.peakSeen = seen
 		h.mu.Unlock()
-		time.Sleep(5 * time.Millisecond)
+		select {
+		case <-seen:
+		case <-time.After(10 * time.Second):
+			h.t.Error("fake copy: the sampler did not read the scratch's free space within 10s")
+		}
 		h.mu.Lock()
 		h.free += h.copyUses - h.copyKeeps
 		h.mu.Unlock()
@@ -157,6 +166,10 @@ func (h *fakeHost) env() Env {
 		Statfs: func(path string) (uint64, uint64, error) {
 			h.mu.Lock()
 			defer h.mu.Unlock()
+			if h.peakSeen != nil && path == filepath.Join(h.root, scratch, "var-tmp") {
+				close(h.peakSeen)
+				h.peakSeen = nil
+			}
 			return h.free, 1, nil
 		},
 		Root:     h.root,
@@ -259,6 +272,22 @@ func TestAcquire_BootcHost(t *testing.T) {
 	h.calls = nil
 	if err := s.Release(); err != nil || len(h.calls) != 0 {
 		t.Errorf("second Release ran %v (%v)", h.calls, err)
+	}
+}
+
+// A sampler that is late, as on a loaded machine, still sees the peak: the
+// fake copy holds it until it has been sampled.
+func TestAcquire_LateSampler(t *testing.T) {
+	h := newFakeHost(t)
+	env := h.env()
+	env.Sample = 50 * time.Millisecond
+	s := New(env, testDigest, "x86_64", scratch)
+	if _, err := s.Acquire([]probe.ReuseCandidate{candidate()}); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+	m := h.events[len(h.events)-1].Measured
+	if m == nil || m.ScratchPeakBytes != 3<<30 {
+		t.Errorf("measured %+v, want peak 3 GiB", m)
 	}
 }
 
