@@ -370,3 +370,184 @@ func TestGrowRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestIsUKIOnlyESP(t *testing.T) {
+	mkFile := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("boot partition present is not UKI-only", func(t *testing.T) {
+		root := copyTree(t, "grub")
+		got, err := IsUKIOnlyESP(mountTree(root, "grub"))
+		if err != nil || got {
+			t.Fatalf("got = %v, err = %v; want false, nil", got, err)
+		}
+	})
+
+	t.Run("type 1 systemd-boot is not UKI-only", func(t *testing.T) {
+		root := copyTree(t, "systemd")
+		got, err := IsUKIOnlyESP(mountTree(root, "systemd"))
+		if err != nil || got {
+			t.Fatalf("got = %v, err = %v; want false, nil", got, err)
+		}
+	})
+
+	t.Run("sealed UKI with efi loader entry", func(t *testing.T) {
+		efi := t.TempDir()
+		mkFile(filepath.Join(efi, "EFI/Linux/bootc/bootc_composefs-1234.efi"), "uki")
+		mkFile(filepath.Join(efi, "loader/entries/bootc_composefs-1234.conf"),
+			"title Icefish\nefi /EFI/Linux/bootc/bootc_composefs-1234.efi\nversion 1\n")
+		got, err := IsUKIOnlyESP(Target{EFI: efi})
+		if err != nil || !got {
+			t.Fatalf("got = %v, err = %v; want true, nil", got, err)
+		}
+	})
+
+	t.Run("auto-discovered UKI with no entries", func(t *testing.T) {
+		efi := t.TempDir()
+		mkFile(filepath.Join(efi, "EFI/Linux/icefish.efi"), "uki")
+		got, err := IsUKIOnlyESP(Target{EFI: efi})
+		if err != nil || !got {
+			t.Fatalf("got = %v, err = %v; want true, nil", got, err)
+		}
+	})
+
+	t.Run("mixed UKI and Type 1 linux entry", func(t *testing.T) {
+		efi := t.TempDir()
+		mkFile(filepath.Join(efi, "EFI/Linux/bootc/bootc_composefs-1234.efi"), "uki")
+		mkFile(filepath.Join(efi, "loader/entries/bootc_composefs-1234.conf"),
+			"title Icefish\nefi /EFI/Linux/bootc/bootc_composefs-1234.efi\n")
+		mkFile(filepath.Join(efi, "loader/entries/fallback.conf"),
+			"title Fallback\nlinux /vmlinuz\noptions root=UUID=abc\n")
+		got, err := IsUKIOnlyESP(Target{EFI: efi})
+		if err != nil || got {
+			t.Fatalf("got = %v, err = %v; want false, nil", got, err)
+		}
+	})
+
+	t.Run("medium-live UKI alone does not count", func(t *testing.T) {
+		efi := t.TempDir()
+		mkFile(filepath.Join(efi, "EFI/Linux/medium-live/boot.efi"), "live-uki")
+		got, err := IsUKIOnlyESP(Target{EFI: efi})
+		if err != nil || got {
+			t.Fatalf("got = %v, err = %v; want false, nil", got, err)
+		}
+	})
+}
+
+func TestApplyUKIOnlyESP(t *testing.T) {
+	root := t.TempDir()
+	efi := filepath.Join(root, "efi")
+	mk := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const ukiEntry = "title Icefish\nefi /EFI/Linux/bootc/bootc_composefs-1234.efi\nsort-key icefish\nversion 1\n"
+	mk("efi/EFI/systemd/systemd-bootx64.efi", "sd-boot")
+	mk("efi/EFI/Linux/bootc/bootc_composefs-1234.efi", "sealed-uki-bytes")
+	mk("efi/EFI/Linux/medium-live/boot.efi", "live-uki-copy")
+	mk("efi/EFI/Linux/medium-live/boot.efi.d/live.addon.efi", "live-addon")
+	mk("efi/loader/entries/bootc_composefs-1234.conf", ukiEntry)
+	mk("efi/loader/entries/medium-live.conf", "title TunaOS Live\nefi /EFI/Linux/medium-live/boot.efi\n")
+	mk("state/deploy/1234/etc/containers/policy.json", "{}\n")
+	if err := os.Symlink("/var/lib/icefish/machine-id", filepath.Join(root, "state/deploy/1234/etc/machine-id")); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeRunner{}
+	rep, err := Apply(context.Background(), Options{
+		Target:    Target{Root: root, EFI: efi},
+		UUIDMap:   uuidMap(),
+		LUKSUUID:  luks,
+		TPM2:      true,
+		LiveEntry: MediumLiveEntry,
+		LiveKarg:  MediumLiveKarg,
+		Grow:      true,
+		RootFS:    "ext4",
+		RootDev:   "/dev/mapper/r",
+	}, fake.Run)
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if len(rep.Entries) != 0 {
+		t.Errorf("UKI-only ESP must not edit BLS entries, got %v", rep.Entries)
+	}
+	if len(rep.Crypttabs) != 0 {
+		t.Errorf("UKI-only ESP must not write crypttab, got %v", rep.Crypttabs)
+	}
+	gotEntry, err := os.ReadFile(filepath.Join(efi, "loader/entries/bootc_composefs-1234.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotEntry) != ukiEntry {
+		t.Errorf("UKI entry was modified:\n%s", gotEntry)
+	}
+	gotUKI, err := os.ReadFile(filepath.Join(efi, "EFI/Linux/bootc/bootc_composefs-1234.efi"))
+	if err != nil || string(gotUKI) != "sealed-uki-bytes" {
+		t.Errorf("UKI binary changed or missing: %q, %v", gotUKI, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "state/deploy/1234/etc/crypttab")); !os.IsNotExist(err) {
+		t.Errorf("crypttab must not be written on UKI-only ESP")
+	}
+	for _, gone := range []string{
+		filepath.Join(efi, "loader/entries/medium-live.conf"),
+		filepath.Join(efi, "EFI/Linux/medium-live"),
+	} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("medium-only artifact %s survived", gone)
+		}
+	}
+	if got := fake.argv("resize2fs"); len(got) != 1 || got[0] != "/dev/mapper/r" {
+		t.Errorf("resize2fs argv = %v", got)
+	}
+}
+
+func TestEnsureLUKSOptsSkipsUKIEntry(t *testing.T) {
+	dir := t.TempDir()
+	uki := filepath.Join(dir, "uki.conf")
+	const body = "title Signed UKI\nefi /EFI/Linux/bootc/test.efi\noptions quiet\n"
+	if err := os.WriteFile(uki, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	touched, err := EnsureLUKSOpts(dir, luks, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(touched) != 0 {
+		t.Errorf("touched = %v, want empty", touched)
+	}
+	got, _ := os.ReadFile(uki)
+	if string(got) != body {
+		t.Errorf("UKI entry modified:\n%s", got)
+	}
+}
+
+func TestCheckMachineIDSymlink(t *testing.T) {
+	dir := t.TempDir()
+	deploy := filepath.Join(dir, "d")
+	if err := os.MkdirAll(filepath.Join(deploy, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hostTarget := filepath.Join(dir, "host-machine-id")
+	if err := os.WriteFile(hostTarget, []byte("0123456789abcdef0123456789abcdef\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hostTarget, filepath.Join(deploy, "etc", "machine-id")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckMachineID(deploy); err != nil {
+		t.Errorf("symlink machine-id must be treated as pristine, got %v", err)
+	}
+}

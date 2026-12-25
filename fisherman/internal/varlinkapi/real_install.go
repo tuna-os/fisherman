@@ -763,7 +763,7 @@ func (c *installRun) bootloader(ctx context.Context) error {
 		return nil
 	}
 	_, err := c.runCmd(ctx, CmdOpts{}, "efibootmgr", "--create", "--disk", c.plan.Disk.Path,
-		"--part", strconv.Itoa(c.espPartNo), "--label", bootLabel(c.deployments), "--loader", c.report.Loader)
+		"--part", strconv.Itoa(c.espPartNo), "--label", bootLabel(append(append([]string(nil), c.deployments...), c.mnt("root"))), "--loader", c.report.Loader)
 	if err != nil {
 		// The disk still boots from the removable path; do not fail a
 		// finished install for NVRAM trouble.

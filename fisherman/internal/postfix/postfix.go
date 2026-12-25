@@ -122,12 +122,22 @@ func FindDeployments(root string) ([]string, error) {
 
 // CheckMachineID refuses a medium that baked in a machine-id: every copy
 // would share it. A pristine medium carries "uninitialized" or nothing.
+// A symlink (for example -> /var/lib/icefish/machine-id on NixOS composefs)
+// is left alone so an absolute target cannot resolve into the running live host.
 func CheckMachineID(deployment string) error {
-	b, err := os.ReadFile(filepath.Join(deployment, "etc", "machine-id"))
+	p := filepath.Join(deployment, "etc", "machine-id")
+	fi, err := os.Lstat(p)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
 		return err
 	}
 	if mid := strings.TrimSpace(string(b)); mid != "" && mid != "uninitialized" {
@@ -268,10 +278,86 @@ func ScrubGrubenv(grubenvPath, liveEntry string) (bool, error) {
 	return true, nil
 }
 
+// classifyEntry scans a BLS entry and reports whether it carries a linux
+// kernel line and whether it points to a UKI (efi or uki line).
+func classifyEntry(text string) (hasLinux, hasEFI bool) {
+	for _, l := range strings.Split(text, "\n") {
+		fields := strings.Fields(l)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "linux":
+			hasLinux = true
+		case "efi", "uki":
+			hasEFI = true
+		}
+	}
+	return hasLinux, hasEFI
+}
+
+// IsUKIOnlyESP reports whether t boots solely via Unified Kernel Images on
+// the ESP: Boot is empty, EFI/Linux holds at least one .efi UKI (outside
+// medium-live), and no BLS entry under loader/entries names a linux kernel.
+// Sealed UKIs carry a fixed embedded command line, so postfix skips
+// rd.luks.uuid edits and /etc/crypttab and relies on systemd-gpt-auto-generator
+// plus the TPM2 token (or passphrase prompt).
+func IsUKIOnlyESP(t Target) (bool, error) {
+	if t.Boot != "" || t.EFI == "" {
+		return false, nil
+	}
+	linuxDir := filepath.Join(t.EFI, "EFI", "Linux")
+	if _, err := os.Stat(linuxDir); err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	hasUKI := false
+	err := filepath.WalkDir(linuxDir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			if p == filepath.Join(linuxDir, MediumLiveEntry) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if strings.EqualFold(filepath.Ext(d.Name()), ".efi") {
+			hasUKI = true
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	if !hasUKI {
+		return false, nil
+	}
+	entries, err := filepath.Glob(filepath.Join(t.entriesDir(), "*.conf"))
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		b, err := os.ReadFile(e)
+		if err != nil {
+			return false, err
+		}
+		hasLinux, hasEFI := classifyEntry(string(b))
+		if hasLinux || !hasEFI {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // EnsureLUKSOpts appends rd.luks.uuid and rd.luks.options to every options
 // line of every entry that lacks them, and returns the entries it touched.
 // It never duplicates: a second run changes nothing. Entries without a
 // root= karg (gpt-auto, the dakota#1920 case) are fixed up the same way.
+// UKI entries (efi/uki without linux) are skipped because their command line
+// is sealed inside the UKI.
 func EnsureLUKSOpts(entriesDir, luksUUID string, tpm2 bool) ([]string, error) {
 	entries, err := filepath.Glob(filepath.Join(entriesDir, "*.conf"))
 	if err != nil {
@@ -283,6 +369,9 @@ func EnsureLUKSOpts(entriesDir, luksUUID string, tpm2 bool) ([]string, error) {
 		b, err := os.ReadFile(e)
 		if err != nil {
 			return nil, err
+		}
+		if hasLinux, hasEFI := classifyEntry(string(b)); hasEFI && !hasLinux {
+			continue
 		}
 		var out []string
 		changed := false
@@ -364,8 +453,13 @@ func RemoveMediumExtras(root, efi string) ([]string, error) {
 		return nil
 	}
 	if efi != "" {
-		if err := rm(filepath.Join(efi, "EFI", "tunaos-live")); err != nil {
-			return gone, err
+		for _, rel := range []string{
+			filepath.Join("EFI", "tunaos-live"),
+			filepath.Join("EFI", "Linux", MediumLiveEntry),
+		} {
+			if err := rm(filepath.Join(efi, rel)); err != nil {
+				return gone, err
+			}
 		}
 	}
 	candidates := []string{filepath.Join(root, "var", "lib", "extensions", mediumSysext)}
@@ -431,23 +525,29 @@ func Apply(ctx context.Context, opts Options, run Runner) (Report, error) {
 	if _, err := ScrubGrubenv(grubenv, liveEntry); err != nil {
 		return rep, err
 	}
-	touched, err := EnsureLUKSOpts(opts.entriesDir(), opts.LUKSUUID, opts.TPM2)
+	ukiOnly, err := IsUKIOnlyESP(opts.Target)
 	if err != nil {
 		return rep, err
 	}
-	for _, e := range touched {
-		if rel, err := filepath.Rel(opts.Root, e); err == nil {
-			rep.Entries = append(rep.Entries, rel)
-		} else {
-			rep.Entries = append(rep.Entries, e)
-		}
-	}
-	for _, d := range deployments {
-		if err := WriteCrypttab(d, opts.LUKSUUID, opts.TPM2); err != nil {
+	if !ukiOnly {
+		touched, err := EnsureLUKSOpts(opts.entriesDir(), opts.LUKSUUID, opts.TPM2)
+		if err != nil {
 			return rep, err
 		}
-		if rel, err := filepath.Rel(opts.Root, filepath.Join(d, "etc", "crypttab")); err == nil {
-			rep.Crypttabs = append(rep.Crypttabs, rel)
+		for _, e := range touched {
+			if rel, err := filepath.Rel(opts.Root, e); err == nil {
+				rep.Entries = append(rep.Entries, rel)
+			} else {
+				rep.Entries = append(rep.Entries, e)
+			}
+		}
+		for _, d := range deployments {
+			if err := WriteCrypttab(d, opts.LUKSUUID, opts.TPM2); err != nil {
+				return rep, err
+			}
+			if rel, err := filepath.Rel(opts.Root, filepath.Join(d, "etc", "crypttab")); err == nil {
+				rep.Crypttabs = append(rep.Crypttabs, rel)
+			}
 		}
 	}
 	removed, err := RemoveMediumExtras(opts.Root, opts.EFI)

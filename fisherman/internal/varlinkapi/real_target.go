@@ -34,7 +34,7 @@ func (r Real) configureTarget(ctx context.Context, root string, deployments []st
 		if !strings.HasPrefix(d, root+string(filepath.Separator)) {
 			return warns, fmt.Errorf("refusing to configure %q: it is not under the target root", d)
 		}
-		w, err := r.configureDeployment(ctx, d, t)
+		w, err := r.configureDeployment(ctx, root, d, t)
 		warns = append(warns, w...)
 		if err != nil {
 			return warns, err
@@ -55,7 +55,7 @@ func dedupe(in []string) []string {
 	return out
 }
 
-func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig) ([]string, error) {
+func (r Real) configureDeployment(ctx context.Context, root, d string, t TargetConfig) ([]string, error) {
 	var warns []string
 	c := r.cmd()
 
@@ -98,7 +98,7 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 	}
 
 	if u := t.User; u != nil && u.Username != "" {
-		if err := r.createUser(ctx, d, u); err != nil {
+		if err := r.createUser(ctx, root, d, u); err != nil {
 			return warns, err
 		}
 		if t.Autologin {
@@ -124,12 +124,15 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 }
 
 // createUser adds the account to the deployment's /etc. The home directory
-// is not created with useradd -m: on an ostree system /home is a symlink
-// into /var, which is not part of the deployment. A tmpfiles.d entry
-// creates it from /etc/skel at first boot instead, owned by the new user.
-func (r Real) createUser(ctx context.Context, d string, u *User) error {
+// is not created with useradd -m: on an ostree/composefs system /home is a
+// symlink into /var, which is not part of the deployment. A tmpfiles.d entry
+// creates it at first boot instead, owned by the new user.
+func (r Real) createUser(ctx context.Context, root, d string, u *User) error {
+	if err := seedPasswdFiles(d); err != nil {
+		return err
+	}
 	home := "/home/" + u.Username
-	args := []string{"--root", d, "--no-create-home", "--home-dir", home, "--shell", "/bin/bash"}
+	args := []string{"--root", d, "--no-create-home", "--home-dir", home, "--shell", userShell(root, d)}
 	if u.FullName != nil && *u.FullName != "" {
 		args = append(args, "--comment", *u.FullName)
 	}
@@ -161,10 +164,71 @@ func (r Real) createUser(ctx context.Context, d string, u *User) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("# Written by the installer: the home directory of %[1]s.\n"+
-		"C %[2]s 0700 %[1]s %[1]s - /etc/skel\n"+
-		"Z %[2]s - %[1]s %[1]s -\n", u.Username, home)
+	var tmp string
+	if isNixOS(root, d) && !isDir(filepath.Join(d, "etc", "skel")) && !isDir(filepath.Join(root, "etc", "skel")) {
+		// NixOS images do not ship /etc/skel; a `C ... /etc/skel` rule would
+		// fail systemd-tmpfiles-setup and leave /home/<user> uncreated.
+		tmp = fmt.Sprintf("# Written by the installer: the home directory of %[1]s.\n"+
+			"d %[2]s 0700 %[1]s %[1]s -\n"+
+			"Z %[2]s - %[1]s %[1]s -\n", u.Username, home)
+	} else {
+		tmp = fmt.Sprintf("# Written by the installer: the home directory of %[1]s.\n"+
+			"C %[2]s 0700 %[1]s %[1]s - /etc/skel\n"+
+			"Z %[2]s - %[1]s %[1]s -\n", u.Username, home)
+	}
 	return os.WriteFile(filepath.Join(dir, "tunaos-home-"+u.Username+".conf"), []byte(tmp), 0o644)
+}
+
+// seedPasswdFiles creates minimal passwd, group, and shadow databases when
+// a deployment's /etc carries none yet (for example a NixOS composefs image
+// using userborn, which populates /etc/passwd at first boot rather than at
+// image build time). useradd --root needs /etc/passwd and /etc/group to exist,
+// only updates /etc/shadow when it already exists, and adminGroup needs wheel
+// in /etc/group. On first boot, userborn merges declarative users while
+// keeping imperative UID >= 1000 accounts and their wheel membership.
+func seedPasswdFiles(d string) error {
+	etc := filepath.Join(d, "etc")
+	passwdPath := filepath.Join(etc, "passwd")
+	groupPath := filepath.Join(etc, "group")
+	shadowPath := filepath.Join(etc, "shadow")
+	if fileExists(passwdPath) || fileExists(groupPath) || fileExists(shadowPath) {
+		return nil
+	}
+	if err := os.MkdirAll(etc, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(passwdPath, []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(groupPath, []byte("root:x:0:\nwheel:x:10:\n"), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(shadowPath, []byte("root:*:19000:0:99999:7:::\n"), 0o640)
+}
+
+func isNixOS(root, d string) bool {
+	for _, p := range []string{
+		filepath.Join(d, "etc", "os-release"),
+		filepath.Join(d, "usr", "lib", "os-release"),
+		filepath.Join(root, "etc", "os-release"),
+		filepath.Join(root, "usr", "lib", "os-release"),
+	} {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		if id := osReleaseValue(string(data), "ID"); id != "" {
+			return id == "nixos"
+		}
+	}
+	return false
+}
+
+func userShell(root, d string) string {
+	if isNixOS(root, d) {
+		return "/run/current-system/sw/bin/bash"
+	}
+	return "/bin/bash"
 }
 
 // adminGroup is the group that grants administrator rights on the image:
