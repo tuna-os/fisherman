@@ -223,6 +223,10 @@ test-checks:
 fuzz-recipe FUZZTIME="30s":
   cd fisherman && go test -run '^$' -fuzz '^FuzzParse$' -fuzztime "{{ FUZZTIME }}" ./internal/recipe
 
+# Fuzz the media-input.json parser for a bounded time (no real disk/VM required).
+fuzz-mediainput FUZZTIME="30s":
+  cd fisherman && go test -run '^$' -fuzz '^FuzzParseMediaInput$' -fuzztime "{{ FUZZTIME }}" ./internal/mediainput
+
 # Verify installation partitions and basic structure
 verify-installation LOOPDEV COMPOSEFS LUKS_PASSPHRASE="":
   #!/bin/bash
