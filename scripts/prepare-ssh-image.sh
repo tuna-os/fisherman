@@ -72,6 +72,19 @@ $SUDO_BIN "$PODMAN_BIN" exec "$CONTAINER" sh -c '
     zypper install -y openssh 2>&1 | grep -v "^Installing " || true
   elif command -v pacman >/dev/null 2>&1; then
     pacman -Syu openssh --noconfirm 2>&1 | grep -v "^Installing " || true
+    for pkgbase_file in /usr/lib/modules/*/pkgbase; do
+      [ -f "$pkgbase_file" ] || continue
+      moddir=$(dirname "$pkgbase_file")
+      kver=$(basename "$moddir")
+      pkgbase=$(cat "$pkgbase_file")
+      if [ -f "/boot/initramfs-${pkgbase}.img" ] && [ ! -f "$moddir/initramfs.img" ]; then
+        mv "/boot/initramfs-${pkgbase}.img" "$moddir/initramfs.img"
+      elif [ ! -f "$moddir/initramfs.img" ] && command -v dracut >/dev/null 2>&1; then
+        dracut --force "$moddir/initramfs.img" --kver "$kver"
+      fi
+      rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}"*.img
+    done
+    pacman -Scc --noconfirm >/dev/null 2>&1 || true
   fi
   if ! command -v sshd >/dev/null 2>&1 && ! command -v ssh >/dev/null 2>&1; then
     echo "Warning: SSH not found, trying busybox dropbear" >&2

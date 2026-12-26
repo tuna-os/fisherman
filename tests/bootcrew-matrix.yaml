@@ -165,7 +165,7 @@ images:
   # composefs requires fs-verity, which XFS does not support, so use ext4
   # (the same backend/layout as the passing dakota canary).
   - name: arch-bootc
-    image: ghcr.io/bootcrew/arch-bootc@sha256:14b31e6578955ea4facbb51024e77f1e19080256f4abf0132820a0241c953d71 # latest
+    image: ghcr.io/bootcrew/arch-bootc@sha256:7db8f8210144cf3640132c69f531a0426da9ba114852bb96cb7a89db2cd86ae0 # latest
     filesystem: ext4
     composefs_backend: true
     bootloader: systemd
@@ -195,7 +195,7 @@ images:
   # cannot be used with composefs-backend (no fs-verity), so filesystem is
   # ext4 — the same LUKS+composefs+ext4 layout as the passing dakota-luks.
   - name: arch-bootc-luks
-    image: ghcr.io/bootcrew/arch-bootc@sha256:14b31e6578955ea4facbb51024e77f1e19080256f4abf0132820a0241c953d71 # latest
+    image: ghcr.io/bootcrew/arch-bootc@sha256:7db8f8210144cf3640132c69f531a0426da9ba114852bb96cb7a89db2cd86ae0 # latest
     ssh_image_name: arch-bootc
     filesystem: ext4
     composefs_backend: true
