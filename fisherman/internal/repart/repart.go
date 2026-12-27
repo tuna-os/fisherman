@@ -13,6 +13,7 @@ package repart
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -150,9 +151,18 @@ func ParseSfdisk(data []byte, disk string) (Table, error) {
 	if t.SectorSize == 0 {
 		t.SectorSize = 512
 	}
+	if t.SectorSize < 0 {
+		return Table{}, fmt.Errorf("repart: negative sector size %d on %s", t.SectorSize, disk)
+	}
 	for i, p := range raw.PartitionTable.Partitions {
 		if p.Node == "" || p.Type == "" || p.UUID == "" {
 			return Table{}, fmt.Errorf("repart: partition %d on %s misses node, type or uuid", i+1, disk)
+		}
+		if p.Size < 0 {
+			return Table{}, fmt.Errorf("repart: partition %d on %s has negative size %d", i+1, disk, p.Size)
+		}
+		if p.Size > math.MaxInt64/t.SectorSize {
+			return Table{}, fmt.Errorf("repart: partition %d on %s size %d sectors of %d bytes overflows", i+1, disk, p.Size, t.SectorSize)
 		}
 		t.Partitions = append(t.Partitions, Partition{
 			Index:     i + 1,

@@ -1,6 +1,8 @@
 package repart
 
 import (
+	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -162,6 +164,37 @@ func TestParseSfdisk(t *testing.T) {
 	}
 	if _, err := ParseSfdisk([]byte(`{"partitiontable":{"partitions":[]}}`), "/dev/vda"); err == nil {
 		t.Error("empty partitions must fail")
+	}
+}
+
+func TestParseSfdiskRejectsBadSizes(t *testing.T) {
+	cases := []struct {
+		name      string
+		json      string
+		partition bool
+	}{
+		{"negative sectorsize", `{"partitiontable":{"sectorsize":-512,"partitions":[{"node":"a","type":"b","uuid":"c","size":8}]}}`, false},
+		{"negative size", `{"partitiontable":{"sectorsize":512,"partitions":[{"node":"a","type":"b","uuid":"c","size":-8}]}}`, true},
+		{"overflow", fmt.Sprintf(`{"partitiontable":{"sectorsize":512,"partitions":[{"node":"a","type":"b","uuid":"c","size":%d}]}}`, int64(math.MaxInt64/512+1)), true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := ParseSfdisk([]byte(c.json), "/dev/vda")
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			if !strings.Contains(err.Error(), "/dev/vda") {
+				t.Errorf("error %q must name the disk", err)
+			}
+			if c.partition && !strings.Contains(err.Error(), "partition 1") {
+				t.Errorf("error %q must name the partition index", err)
+			}
+		})
+	}
+	// The largest size that still fits must keep working.
+	ok := fmt.Sprintf(`{"partitiontable":{"sectorsize":512,"partitions":[{"node":"a","type":"b","uuid":"c","size":%d}]}}`, int64(math.MaxInt64/512))
+	if _, err := ParseSfdisk([]byte(ok), "/dev/vda"); err != nil {
+		t.Errorf("max fitting size: %v", err)
 	}
 }
 
