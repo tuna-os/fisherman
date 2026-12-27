@@ -68,6 +68,7 @@ class ArchSSHInitramfsTest(unittest.TestCase):
         simulate_kernel_upgrade: bool,
         simulate_dracut_hook: bool,
         multi_kernel: bool = False,
+        cachedir_exists: bool = True,
     ) -> dict:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -75,12 +76,16 @@ class ArchSSHInitramfsTest(unittest.TestCase):
             bootdir = root / "boot"
             moddir = root / "usr" / "lib" / "modules"
             pacman_log = root / "pacman.calls"
-            cachedir = root / "var" / "cache" / "pacman" / "pkg"
+            systemctl_log = root / "systemctl.calls"
+            # bootcrew/arch-bootc configures CacheDir under /usr/lib/sysimage,
+            # not /var/cache/pacman/pkg.
+            cachedir = root / "usr" / "lib" / "sysimage" / "cache" / "pacman" / "pkg"
             bindir.mkdir()
             bootdir.mkdir()
-            cachedir.mkdir(parents=True)
-            (cachedir / "linux-7.3.9-arch1-1-x86_64.pkg.tar.zst").write_text("blob")
-            (cachedir / "openssh-10.0p1-1-x86_64.pkg.tar.zst").write_text("blob")
+            if cachedir_exists:
+                cachedir.mkdir(parents=True)
+                (cachedir / "linux-7.3.9-arch1-1-x86_64.pkg.tar.zst").write_text("blob")
+                (cachedir / "openssh-10.0p1-1-x86_64.pkg.tar.zst").write_text("blob")
 
             if multi_kernel:
                 # Two kernels; "linux" sorts first, so its cleanup runs before
@@ -142,7 +147,21 @@ esac
 exit 0
 """,
             )
-            write_executable(bindir / "systemctl", "#!/bin/sh\nexit 0\n")
+            write_executable(
+                bindir / "pacman-conf",
+                f"""#!/bin/sh
+case "$1" in
+  CacheDir)
+    printf '%s/\\n' "{cachedir}"
+    ;;
+esac
+exit 0
+""",
+            )
+            write_executable(
+                bindir / "systemctl",
+                f'#!/bin/sh\necho "$*" >> "{systemctl_log}"\nexit 0\n',
+            )
             write_executable(
                 bindir / "dracut",
                 """#!/bin/sh
@@ -163,11 +182,7 @@ exit 0
 """,
             )
 
-            script = (
-                raw_block.replace("/usr/lib/modules", str(moddir))
-                .replace("/boot", str(bootdir))
-                .replace("/var/cache/pacman/pkg", str(cachedir))
-            )
+            script = raw_block.replace("/usr/lib/modules", str(moddir)).replace("/boot", str(bootdir))
             env = os.environ.copy()
             env["PATH"] = f"{bindir}:{env['PATH']}"
             res = subprocess.run(
@@ -185,10 +200,11 @@ exit 0
                 mod_files[kdir.name] = {p.name: p.read_text() for p in kdir.iterdir()}
 
             return {
-                "cache": sorted(p.name for p in cachedir.iterdir()),
+                "cache": sorted(p.name for p in cachedir.iterdir()) if cachedir.exists() else [],
                 "boot": boot_entries,
                 "modules": mod_files,
                 "pacman_calls": pacman_log.read_text().splitlines() if pacman_log.exists() else [],
+                "systemctl_calls": systemctl_log.read_text().splitlines() if systemctl_log.exists() else [],
             }
 
     def test_kernel_upgrade_relocates_initramfs_and_cleans_boot_and_cache(self):
@@ -262,6 +278,22 @@ exit 0
                     out["modules"]["7.3.11-arch1-2"].get("initramfs.img"),
                     "initramfs-existing",
                 )
+
+    def test_missing_cachedir_succeeds_and_enables_sshd(self):
+        for name, extractor in [
+            ("Containerfile.ssh-enable", extract_containerfile_arch_block),
+            ("prepare-ssh-image.sh", extract_prepare_script_arch_block),
+        ]:
+            with self.subTest(script=name):
+                out = self._run_arch_block(
+                    extractor(),
+                    simulate_kernel_upgrade=False,
+                    simulate_dracut_hook=False,
+                    cachedir_exists=False,
+                )
+                self.assertEqual(out["cache"], [])
+                if name == "Containerfile.ssh-enable":
+                    self.assertIn("enable sshd", out["systemctl_calls"])
 
 
 if __name__ == "__main__":

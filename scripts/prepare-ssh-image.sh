@@ -84,8 +84,18 @@ $SUDO_BIN "$PODMAN_BIN" exec "$CONTAINER" sh -c '
       fi
       rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}.img" "/boot/initramfs-${pkgbase}-fallback.img"
     done
-    # "pacman -Scc --noconfirm" answers N to its prompt and removes nothing.
-    rm -rf /var/cache/pacman/pkg/*
+    # "pacman -Scc --noconfirm" answers N to its prompt, and bootcrew/arch-bootc
+    # moves CacheDir from /var/cache/pacman/pkg to /usr/lib/sysimage/cache/pacman/pkg.
+    cache_dirs=$(pacman-conf CacheDir 2>/dev/null || true)
+    if [ -z "$cache_dirs" ]; then
+      cache_dirs=/var/cache/pacman/pkg
+    fi
+    for cache_dir in $cache_dirs; do
+      cache_dir=${cache_dir%/}
+      if [ -n "$cache_dir" ] && [ -d "$cache_dir" ]; then
+        rm -rf "$cache_dir"/*
+      fi
+    done
   fi
   if ! command -v sshd >/dev/null 2>&1 && ! command -v ssh >/dev/null 2>&1; then
     echo "Warning: SSH not found, trying busybox dropbear" >&2
