@@ -26,6 +26,7 @@ RUN if command -v dnf >/dev/null 2>&1; then \
       # Arch: pacman -Syu may upgrade linux, which makes 90-dracut-install.hook
       # write /boot/{vmlinuz,initramfs}-* and drops the old modules' initramfs.
       # Move it back to /usr/lib/modules/<kver>/initramfs.img and keep /boot empty.
+      # Fail the build if a kernel is left without an initramfs (no -e in RUN).
       pacman -Syu --noconfirm openssh && \
       for pkgbase_file in /usr/lib/modules/*/pkgbase; do \
         [ -f "$pkgbase_file" ] || continue; \
@@ -36,7 +37,10 @@ RUN if command -v dnf >/dev/null 2>&1; then \
           mv "/boot/initramfs-${pkgbase}.img" "$moddir/initramfs.img"; \
         elif [ ! -f "$moddir/initramfs.img" ] && command -v dracut >/dev/null 2>&1; then \
           dracut --force "$moddir/initramfs.img" --kver "$kver"; \
-        fi; \
+        fi && [ -f "$moddir/initramfs.img" ] || { \
+          echo "ERROR: no initramfs.img for kernel $kver" >&2; \
+          exit 1; \
+        }; \
         rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}.img" "/boot/initramfs-${pkgbase}-fallback.img"; \
       done && \
       cache_dirs=$(pacman-conf CacheDir 2>/dev/null || true) && \

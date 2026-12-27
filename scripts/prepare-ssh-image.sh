@@ -72,35 +72,51 @@ $SUDO_BIN "$PODMAN_BIN" exec "$CONTAINER" sh -c '
     zypper install -y openssh 2>&1 | grep -v "^Installing " || true
   elif command -v pacman >/dev/null 2>&1; then
     pacman -Syu openssh --noconfirm 2>&1 | grep -v "^Installing " || true
-    for pkgbase_file in /usr/lib/modules/*/pkgbase; do
-      [ -f "$pkgbase_file" ] || continue
-      moddir=$(dirname "$pkgbase_file")
-      kver=$(basename "$moddir")
-      pkgbase=$(cat "$pkgbase_file")
-      if [ -f "/boot/initramfs-${pkgbase}.img" ] && [ ! -f "$moddir/initramfs.img" ]; then
-        mv "/boot/initramfs-${pkgbase}.img" "$moddir/initramfs.img"
-      elif [ ! -f "$moddir/initramfs.img" ] && command -v dracut >/dev/null 2>&1; then
-        dracut --force "$moddir/initramfs.img" --kver "$kver"
-      fi
-      rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}.img" "/boot/initramfs-${pkgbase}-fallback.img"
-    done
-    # "pacman -Scc --noconfirm" answers N to its prompt, and bootcrew/arch-bootc
-    # moves CacheDir from /var/cache/pacman/pkg to /usr/lib/sysimage/cache/pacman/pkg.
-    cache_dirs=$(pacman-conf CacheDir 2>/dev/null || true)
-    if [ -z "$cache_dirs" ]; then
-      cache_dirs=/var/cache/pacman/pkg
-    fi
-    for cache_dir in $cache_dirs; do
-      cache_dir=${cache_dir%/}
-      if [ -n "$cache_dir" ] && [ -d "$cache_dir" ]; then
-        rm -rf "$cache_dir"/*
-      fi
-    done
   fi
   if ! command -v sshd >/dev/null 2>&1 && ! command -v ssh >/dev/null 2>&1; then
     echo "Warning: SSH not found, trying busybox dropbear" >&2
   fi
 ' || echo "WARNING: sshd installation had issues (continuing anyway)"
+
+# Arch: pacman -Syu may upgrade linux, which makes 90-dracut-install.hook write
+# /boot/{vmlinuz,initramfs}-* and drops the old modules' initramfs. Move it back
+# to /usr/lib/modules/<kver>/initramfs.img and keep /boot empty. This step has no
+# "|| true": a kernel without an initramfs must fail the build, not be committed.
+echo "Restoring bootc initramfs layout (Arch only)..."
+$SUDO_BIN "$PODMAN_BIN" exec "$CONTAINER" sh -c '
+  command -v pacman >/dev/null 2>&1 || exit 0
+  for pkgbase_file in /usr/lib/modules/*/pkgbase; do
+    [ -f "$pkgbase_file" ] || continue
+    moddir=$(dirname "$pkgbase_file")
+    kver=$(basename "$moddir")
+    pkgbase=$(cat "$pkgbase_file")
+    if [ -f "/boot/initramfs-${pkgbase}.img" ] && [ ! -f "$moddir/initramfs.img" ]; then
+      mv "/boot/initramfs-${pkgbase}.img" "$moddir/initramfs.img"
+    elif [ ! -f "$moddir/initramfs.img" ] && command -v dracut >/dev/null 2>&1; then
+      dracut --force "$moddir/initramfs.img" --kver "$kver"
+    fi && [ -f "$moddir/initramfs.img" ] || {
+      echo "ERROR: no initramfs.img for kernel $kver" >&2
+      exit 1
+    }
+    rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}.img" "/boot/initramfs-${pkgbase}-fallback.img"
+  done
+  # "pacman -Scc --noconfirm" answers N to its prompt, and bootcrew/arch-bootc
+  # moves CacheDir from /var/cache/pacman/pkg to /usr/lib/sysimage/cache/pacman/pkg.
+  cache_dirs=$(pacman-conf CacheDir 2>/dev/null || true)
+  if [ -z "$cache_dirs" ]; then
+    cache_dirs=/var/cache/pacman/pkg
+  fi
+  for cache_dir in $cache_dirs; do
+    cache_dir=${cache_dir%/}
+    if [ -n "$cache_dir" ] && [ -d "$cache_dir" ]; then
+      rm -rf "$cache_dir"/*
+    fi
+  done
+' || {
+  echo "❌ Failed to restore the bootc initramfs layout"
+  $SUDO_BIN "$PODMAN_BIN" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+  exit 1
+}
 
 # Enable sshd/ssh
 echo "Enabling SSH daemon..."

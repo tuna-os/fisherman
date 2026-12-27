@@ -14,6 +14,7 @@ No network or podman required; run with:
 import os
 import pathlib
 import re
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -45,15 +46,20 @@ def extract_containerfile_arch_block() -> str:
 
 
 def extract_prepare_script_arch_block() -> str:
+    """The pacman install line plus the separate initramfs-repair `exec` block."""
     text = PREPARE_SCRIPT.read_text()
-    m = re.search(
-        r"elif command -v pacman >/dev/null 2>&1; then\n(.*?)\n\s*fi\n\s*if ! command -v sshd",
+    install = re.search(
+        r"elif command -v pacman >/dev/null 2>&1; then\n(\s*pacman -Syu[^\n]*)\n\s*fi\n",
+        text,
+    )
+    repair = re.search(
+        r"Restoring bootc initramfs layout.*?sh -c '\n(.*?)\n' \|\| \{",
         text,
         re.DOTALL,
     )
-    if not m:
+    if not install or not repair:
         raise AssertionError("pacman branch not found in scripts/prepare-ssh-image.sh")
-    return m.group(1)
+    return install.group(1).strip() + "\n" + repair.group(1)
 
 
 def write_executable(path: pathlib.Path, content: str) -> None:
@@ -69,6 +75,8 @@ class ArchSSHInitramfsTest(unittest.TestCase):
         simulate_dracut_hook: bool,
         multi_kernel: bool = False,
         cachedir_exists: bool = True,
+        dracut: str = "ok",
+        expect_success: bool = True,
     ) -> dict:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -130,19 +138,6 @@ case " $* " in
       fi
     fi
     ;;
-  *" -Scc "*)
-    # Real pacman asks "Do you want to remove ALL files from cache? [y/N]".
-    # --noconfirm answers the default, which is N, so nothing is removed.
-    case " $* " in
-      *" --noconfirm "*) ;;
-      *)
-        read -r answer || answer=n
-        case "$answer" in
-          y|Y) rm -rf "{cachedir}"/* ;;
-        esac
-        ;;
-    esac
-    ;;
 esac
 exit 0
 """,
@@ -162,9 +157,10 @@ exit 0
                 bindir / "systemctl",
                 f'#!/bin/sh\necho "$*" >> "{systemctl_log}"\nexit 0\n',
             )
-            write_executable(
-                bindir / "dracut",
-                """#!/bin/sh
+            if dracut == "ok":
+                write_executable(
+                    bindir / "dracut",
+                    """#!/bin/sh
 # Accept: dracut --force <out> --kver <kver>
 out=""
 for arg in "$@"; do
@@ -180,19 +176,34 @@ done
 printf 'dracut-generated' > "$out"
 exit 0
 """,
-            )
+                )
+            elif dracut == "fail":
+                write_executable(bindir / "dracut", "#!/bin/sh\necho 'dracut: boom' >&2\nexit 1\n")
+
+            # Put only the tools the block needs on PATH, so that a dracut
+            # installed on the host cannot satisfy the "dracut absent" case.
+            for tool in ["dirname", "basename", "cat", "mv", "rm", "mkdir"]:
+                found = shutil.which(tool)
+                if found:
+                    (bindir / tool).symlink_to(found)
 
             script = raw_block.replace("/usr/lib/modules", str(moddir)).replace("/boot", str(bootdir))
             env = os.environ.copy()
-            env["PATH"] = f"{bindir}:{env['PATH']}"
+            env["PATH"] = str(bindir)
+            # Plain `sh -c`, as in the real RUN and `podman exec ... sh -c`: no -e.
             res = subprocess.run(
-                ["sh", "-e", "-c", script],
+                ["/bin/sh", "-c", script],
                 env=env,
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            self.assertEqual(res.returncode, 0, f"script failed:\nstdout={res.stdout}\nstderr={res.stderr}")
+            detail = f"stdout={res.stdout}\nstderr={res.stderr}"
+            if expect_success:
+                self.assertEqual(res.returncode, 0, f"script failed:\n{detail}")
+            else:
+                self.assertNotEqual(res.returncode, 0, f"script must fail:\n{detail}")
+                self.assertIn("no initramfs.img", res.stderr, detail)
 
             boot_entries = sorted(p.name for p in bootdir.iterdir())
             mod_files = {}
@@ -263,6 +274,24 @@ exit 0
                     out["modules"]["7.3.9-arch1-1"].get("initramfs.img"),
                     "dracut-generated",
                 )
+
+    def test_build_fails_when_no_initramfs_can_be_produced(self):
+        # No /boot/initramfs-*.img from the hook, and dracut either fails or is
+        # missing: the block must exit non-zero instead of shipping a kernel
+        # without /usr/lib/modules/<kver>/initramfs.img.
+        for name, extractor in [
+            ("Containerfile.ssh-enable", extract_containerfile_arch_block),
+            ("prepare-ssh-image.sh", extract_prepare_script_arch_block),
+        ]:
+            for dracut in ("fail", "absent"):
+                with self.subTest(script=name, dracut=dracut):
+                    self._run_arch_block(
+                        extractor(),
+                        simulate_kernel_upgrade=True,
+                        simulate_dracut_hook=False,
+                        dracut=dracut,
+                        expect_success=False,
+                    )
 
     def test_no_kernel_upgrade_preserves_existing_initramfs(self):
         for name, extractor in [
