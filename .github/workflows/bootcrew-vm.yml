@@ -71,6 +71,13 @@ jobs:
       - name: Reconcile direction
         run: bash tests/test-reconcile-direction.sh
 
+      # The Arch branch of the ssh-enabled image build must keep bootc's
+      # /usr/lib/modules/<kver>/initramfs.img layout, leave /boot empty and
+      # empty the pacman cache. Runs the extracted shell with a fake pacman;
+      # no network or podman.
+      - name: Arch ssh image initramfs
+        run: python3 tests/test-arch-ssh-initramfs.py
+
       # promote.yml's decision table and its workflow/job names against the
       # workflow files: a path filter, a rename or a gated schedule-only
       # workflow would block or misjudge every release (#272). No network.

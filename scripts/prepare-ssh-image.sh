@@ -82,9 +82,10 @@ $SUDO_BIN "$PODMAN_BIN" exec "$CONTAINER" sh -c '
       elif [ ! -f "$moddir/initramfs.img" ] && command -v dracut >/dev/null 2>&1; then
         dracut --force "$moddir/initramfs.img" --kver "$kver"
       fi
-      rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}"*.img
+      rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}.img" "/boot/initramfs-${pkgbase}-fallback.img"
     done
-    pacman -Scc --noconfirm >/dev/null 2>&1 || true
+    # "pacman -Scc --noconfirm" answers N to its prompt and removes nothing.
+    rm -rf /var/cache/pacman/pkg/*
   fi
   if ! command -v sshd >/dev/null 2>&1 && ! command -v ssh >/dev/null 2>&1; then
     echo "Warning: SSH not found, trying busybox dropbear" >&2

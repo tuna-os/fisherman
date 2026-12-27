@@ -37,9 +37,9 @@ RUN if command -v dnf >/dev/null 2>&1; then \
         elif [ ! -f "$moddir/initramfs.img" ] && command -v dracut >/dev/null 2>&1; then \
           dracut --force "$moddir/initramfs.img" --kver "$kver"; \
         fi; \
-        rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}"*.img; \
+        rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}.img" "/boot/initramfs-${pkgbase}-fallback.img"; \
       done && \
-      pacman -Scc --noconfirm && \
+      rm -rf /var/cache/pacman/pkg/* && \
       systemctl enable sshd; \
     elif command -v zypper >/dev/null 2>&1; then \
       # openSUSE

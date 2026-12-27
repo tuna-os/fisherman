@@ -62,17 +62,38 @@ def write_executable(path: pathlib.Path, content: str) -> None:
 
 
 class ArchSSHInitramfsTest(unittest.TestCase):
-    def _run_arch_block(self, raw_block: str, simulate_kernel_upgrade: bool, simulate_dracut_hook: bool) -> dict:
+    def _run_arch_block(
+        self,
+        raw_block: str,
+        simulate_kernel_upgrade: bool,
+        simulate_dracut_hook: bool,
+        multi_kernel: bool = False,
+    ) -> dict:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             bindir = root / "bin"
             bootdir = root / "boot"
             moddir = root / "usr" / "lib" / "modules"
             pacman_log = root / "pacman.calls"
+            cachedir = root / "var" / "cache" / "pacman" / "pkg"
             bindir.mkdir()
             bootdir.mkdir()
+            cachedir.mkdir(parents=True)
+            (cachedir / "linux-7.3.9-arch1-1-x86_64.pkg.tar.zst").write_text("blob")
+            (cachedir / "openssh-10.0p1-1-x86_64.pkg.tar.zst").write_text("blob")
 
-            if not simulate_kernel_upgrade:
+            if multi_kernel:
+                # Two kernels; "linux" sorts first, so its cleanup runs before
+                # the linux-lts iteration moves that kernel's initramfs.
+                for kver, pkgbase in [("7.3.9-arch1-1", "linux"), ("7.3.9-lts1-1", "linux-lts")]:
+                    kdir = moddir / kver
+                    kdir.mkdir(parents=True)
+                    (kdir / "pkgbase").write_text(pkgbase + "\n")
+                    (kdir / "vmlinuz").write_text(f"vmlinuz-{pkgbase}")
+                    (bootdir / f"vmlinuz-{pkgbase}").write_text(f"vmlinuz-{pkgbase}")
+                    (bootdir / f"initramfs-{pkgbase}.img").write_text(f"hook-initramfs-{pkgbase}")
+                    (bootdir / f"initramfs-{pkgbase}-fallback.img").write_text("fallback")
+            elif not simulate_kernel_upgrade:
                 kdir = moddir / "7.3.11-arch1-2"
                 kdir.mkdir(parents=True)
                 (kdir / "pkgbase").write_text("linux\n")
@@ -104,6 +125,19 @@ case " $* " in
       fi
     fi
     ;;
+  *" -Scc "*)
+    # Real pacman asks "Do you want to remove ALL files from cache? [y/N]".
+    # --noconfirm answers the default, which is N, so nothing is removed.
+    case " $* " in
+      *" --noconfirm "*) ;;
+      *)
+        read -r answer || answer=n
+        case "$answer" in
+          y|Y) rm -rf "{cachedir}"/* ;;
+        esac
+        ;;
+    esac
+    ;;
 esac
 exit 0
 """,
@@ -129,7 +163,11 @@ exit 0
 """,
             )
 
-            script = raw_block.replace("/usr/lib/modules", str(moddir)).replace("/boot", str(bootdir))
+            script = (
+                raw_block.replace("/usr/lib/modules", str(moddir))
+                .replace("/boot", str(bootdir))
+                .replace("/var/cache/pacman/pkg", str(cachedir))
+            )
             env = os.environ.copy()
             env["PATH"] = f"{bindir}:{env['PATH']}"
             res = subprocess.run(
@@ -147,6 +185,7 @@ exit 0
                 mod_files[kdir.name] = {p.name: p.read_text() for p in kdir.iterdir()}
 
             return {
+                "cache": sorted(p.name for p in cachedir.iterdir()),
                 "boot": boot_entries,
                 "modules": mod_files,
                 "pacman_calls": pacman_log.read_text().splitlines() if pacman_log.exists() else [],
@@ -168,9 +207,30 @@ exit 0
                     "hook-initramfs",
                     f"{name}: missing /usr/lib/modules/7.3.9-arch1-1/initramfs.img",
                 )
-                self.assertTrue(
-                    any("-Scc" in c for c in out["pacman_calls"]),
-                    f"{name}: expected pacman -Scc cache cleanup, got {out['pacman_calls']}",
+                self.assertEqual(
+                    out["cache"], [], f"{name}: pacman package cache must be emptied, got {out['cache']}"
+                )
+
+    def test_two_kernels_each_keep_their_own_initramfs(self):
+        for name, extractor in [
+            ("Containerfile.ssh-enable", extract_containerfile_arch_block),
+            ("prepare-ssh-image.sh", extract_prepare_script_arch_block),
+        ]:
+            with self.subTest(script=name):
+                out = self._run_arch_block(
+                    extractor(),
+                    simulate_kernel_upgrade=False,
+                    simulate_dracut_hook=False,
+                    multi_kernel=True,
+                )
+                self.assertEqual(out["boot"], [], f"{name}: /boot must be empty, got {out['boot']}")
+                self.assertEqual(
+                    out["modules"]["7.3.9-arch1-1"].get("initramfs.img"), "hook-initramfs-linux"
+                )
+                self.assertEqual(
+                    out["modules"]["7.3.9-lts1-1"].get("initramfs.img"),
+                    "hook-initramfs-linux-lts",
+                    f"{name}: linux-lts initramfs was deleted by the linux cleanup",
                 )
 
     def test_dracut_fallback_when_hook_did_not_create_boot_initramfs(self):
