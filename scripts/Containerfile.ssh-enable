@@ -23,8 +23,34 @@ RUN if command -v dnf >/dev/null 2>&1; then \
         openssh-server && \
       systemctl enable ssh; \
     elif command -v pacman >/dev/null 2>&1; then \
-      # Arch
+      # Arch: pacman -Syu may upgrade linux, which makes 90-dracut-install.hook
+      # write /boot/{vmlinuz,initramfs}-* and drops the old modules' initramfs.
+      # Move it back to /usr/lib/modules/<kver>/initramfs.img and keep /boot empty.
+      # Fail the build if a kernel is left without an initramfs (no -e in RUN).
       pacman -Syu --noconfirm openssh && \
+      for pkgbase_file in /usr/lib/modules/*/pkgbase; do \
+        [ -f "$pkgbase_file" ] || continue; \
+        moddir=$(dirname "$pkgbase_file"); \
+        kver=$(basename "$moddir"); \
+        pkgbase=$(cat "$pkgbase_file"); \
+        if [ -f "/boot/initramfs-${pkgbase}.img" ] && [ ! -f "$moddir/initramfs.img" ]; then \
+          mv "/boot/initramfs-${pkgbase}.img" "$moddir/initramfs.img"; \
+        elif [ ! -f "$moddir/initramfs.img" ] && command -v dracut >/dev/null 2>&1; then \
+          dracut --force "$moddir/initramfs.img" --kver "$kver"; \
+        fi && [ -f "$moddir/initramfs.img" ] || { \
+          echo "ERROR: no initramfs.img for kernel $kver" >&2; \
+          exit 1; \
+        }; \
+        rm -f "/boot/vmlinuz-${pkgbase}" "/boot/initramfs-${pkgbase}.img" "/boot/initramfs-${pkgbase}-fallback.img"; \
+      done && \
+      cache_dirs=$(pacman-conf CacheDir 2>/dev/null || true) && \
+      if [ -z "$cache_dirs" ]; then cache_dirs=/var/cache/pacman/pkg; fi && \
+      for cache_dir in $cache_dirs; do \
+        cache_dir=${cache_dir%/}; \
+        if [ -n "$cache_dir" ] && [ -d "$cache_dir" ]; then \
+          rm -rf "$cache_dir"/*; \
+        fi; \
+      done && \
       systemctl enable sshd; \
     elif command -v zypper >/dev/null 2>&1; then \
       # openSUSE
