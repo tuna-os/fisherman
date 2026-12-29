@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -200,4 +202,118 @@ func TestFrameLimitAndGarbage(t *testing.T) {
 	if err := c3.Call("org.varlink.service.GetInfo", nil, nil); err != nil {
 		t.Fatalf("server must survive: %v", err)
 	}
+}
+
+type slowDebugHandler struct{}
+
+func (slowDebugHandler) Enabled(context.Context, slog.Level) bool { return true }
+func (slowDebugHandler) Handle(context.Context, slog.Record) error {
+	time.Sleep(50 * time.Millisecond)
+	return nil
+}
+func (h slowDebugHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h slowDebugHandler) WithGroup(string) slog.Handler      { return h }
+
+func runLeakTestServer(t *testing.T, logger *slog.Logger, setup func(*Server)) (string, int, func()) {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "vl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := runtime.NumGoroutine()
+	srv := NewServer(ServiceInfo{Vendor: "v", Product: "p", Version: "1", URL: "u"}, logger)
+	if setup != nil {
+		setup(srv)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { _ = srv.Serve(ctx, l); close(done) }()
+	stop := func() { cancel(); <-done }
+	t.Cleanup(stop)
+	return path, base, stop
+}
+
+func assertNoGoroutineLeak(t *testing.T, base int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if n := runtime.NumGoroutine(); n <= base {
+			return
+		} else if time.Now().After(deadline) {
+			buf := make([]byte, 1<<16)
+			t.Fatalf("goroutines: %d, want at most %d\n%s", n, base, buf[:runtime.Stack(buf, true)])
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestPipelineMalformedClosesReader(t *testing.T) {
+	path, base, stop := runLeakTestServer(t, slog.New(slowDebugHandler{}), nil)
+
+	// Pipeline >16 frames starting with a malformed call so serveConn returns
+	// early while the 16-slot frames buffer is full and the reader reaches EOF.
+	payload := []byte(strings.Repeat("not-json\x00", 17))
+	c, err := net.DialTimeout("unix", path, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	uc := c.(*net.UnixConn)
+	if _, err := uc.Write(payload); err != nil {
+		uc.Close()
+		t.Fatal(err)
+	}
+	if err := uc.CloseWrite(); err != nil {
+		uc.Close()
+		t.Fatal(err)
+	}
+	// Wait for serveConn to drop the connection before shutting down the server,
+	// so server shutdown does not cancel ctx before the reader hits EOF.
+	_, _ = io.ReadAll(uc)
+	uc.Close()
+
+	stop()
+	assertNoGoroutineLeak(t, base)
+}
+
+func TestPipelineWriteErrorClosesReader(t *testing.T) {
+	started := make(chan struct{})
+	handlerDone := make(chan struct{})
+	path, base, stop := runLeakTestServer(t, nil, func(s *Server) {
+		s.Handle("t.HangThenReply", func(ctx context.Context, _ *Call, w ReplyWriter) error {
+			defer close(handlerDone)
+			close(started)
+			<-ctx.Done()
+			// Client has closed the socket, so Reply fails and sets w.err != nil.
+			return w.Reply(nil, false)
+		})
+	})
+
+	c, err := net.DialTimeout("unix", path, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Write([]byte(`{"method":"t.HangThenReply"}` + "\x00")); err != nil {
+		c.Close()
+		t.Fatal(err)
+	}
+	<-started
+	// Fill all 16 slots of frames and close so the reader reaches EOF while
+	// serveConn is blocked in the handler and then exits on w.err != nil.
+	if _, err := c.Write([]byte(strings.Repeat("not-json\x00", 16))); err != nil {
+		c.Close()
+		t.Fatal(err)
+	}
+	c.Close()
+
+	// Wait for the handler to observe the reader's cancel() and fail Reply
+	// before calling stop().
+	<-handlerDone
+	stop()
+	assertNoGoroutineLeak(t, base)
 }
