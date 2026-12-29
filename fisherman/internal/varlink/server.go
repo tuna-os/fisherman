@@ -157,7 +157,10 @@ func (s *Server) serveConn(parent context.Context, conn net.Conn) {
 			b, err := readFrame(br)
 			if err != nil {
 				cancel()
-				frames <- frame{err: err}
+				select {
+				case frames <- frame{err: err}:
+				case <-ctx.Done():
+				}
 				return
 			}
 			select {
