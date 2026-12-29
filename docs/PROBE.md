@@ -68,7 +68,7 @@ mounts, which the boot-disk rule needs.
     unmet[]         string   any of "ram", "cpu", "uefi", in that order; [] when none
   live
     is_live         bool     booted from live media
-    live_image      string   the booted bootc image ref when live; "" otherwise or when bootc cannot say
+    live_image      string   when live, the booted bootc image ref, else the media input's image; "" otherwise
     detected_by     string   present only when live: the signal that said so; see "Live detection"
   offline
     stores[]        string   host paths of offline containers-storage roots that exist; [] when none
@@ -173,8 +173,9 @@ Live when any of these holds, checked in order; `detected_by` names it:
 
 `/run/ostree-booted` is **not** a signal: every installed ostree or bootc
 host has it. When live, `live_image` is `.status.booted.image.image.image`
-from `bootc status --json`, the field every frontend read; empty when bootc
-fails. A non-empty `live_image` means a recipe may omit `image`.
+from `bootc status --json`, the field every frontend read. When bootc names no
+image, it is the `image` of `/etc/bootc-installer/media-input.json`, and empty
+when there is none. A non-empty `live_image` means a recipe may omit `image`.
 
 The install and `fisherman validate` use this same detection: a recipe with
 an empty `image` is rejected (`invalid recipe: image is required: …`) unless

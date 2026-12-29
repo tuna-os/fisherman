@@ -51,11 +51,11 @@ func (p *Prober) Live() Live {
 	l.IsLive = l.DetectedBy != ""
 	if l.IsLive {
 		l.LiveImage = p.bootedImage()
-		// A flattened tacklebox live root runs no booted container, so
-		// `bootc status` has nothing to say. The media input names the
-		// same embedded immutable image; prefer the booted ref whenever
-		// bootc knows one.
-		if l.LiveImage == "" && isTboxSignal(cmdSig) {
+		// Live media that runs no booted container (a flattened
+		// tacklebox or dmsquash-live root) gives `bootc status` nothing
+		// to say. The media input names the embedded immutable image the
+		// install binds; prefer the booted ref whenever bootc knows one.
+		if l.LiveImage == "" {
 			if mi, err := p.MediaInput(); err == nil && mi != nil {
 				l.LiveImage = mi.Image
 			}
@@ -85,12 +85,6 @@ func (p *Prober) cmdlineSignal() string {
 		}
 	}
 	return ""
-}
-
-// isTboxSignal reports whether a cmdline signal comes from tacklebox live
-// media (a flattened live root with an embedded immutable image).
-func isTboxSignal(sig string) bool {
-	return sig == "cmdline:root=tbox:" || sig == "cmdline:tacklebox.live.squashimg"
 }
 
 // bootedImage is .status.booted.image.image.image from `bootc status
