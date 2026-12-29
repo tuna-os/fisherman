@@ -1,7 +1,9 @@
 package install
 
 import (
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -170,5 +172,85 @@ func TestScopeVarTmpFallsBackWhenNamespaceRefused(t *testing.T) {
 	}
 	if !bound || !unbound {
 		t.Fatalf("fallback did not bind/restore: %q", calls)
+	}
+}
+
+func TestBootcViaContainer_ComposeFsClearsContainersRootAndSelectsDriver(t *testing.T) {
+	prevCmd := CommandFn
+	prevExport := SkopeoExportOCIFn
+	prevDriver := selectStorageDriverFn
+	t.Cleanup(func() {
+		CommandFn = prevCmd
+		SkopeoExportOCIFn = prevExport
+		selectStorageDriverFn = prevDriver
+	})
+
+	scratch := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatalf("mkdir target: %v", err)
+	}
+
+	staleRoot := filepath.Join(scratch, "containers-root")
+	staleFile := filepath.Join(staleRoot, "stale-db")
+	if err := os.MkdirAll(staleRoot, 0o755); err != nil {
+		t.Fatalf("mkdir stale containers-root: %v", err)
+	}
+	if err := os.WriteFile(staleFile, []byte("stale"), 0o644); err != nil {
+		t.Fatalf("write stale file: %v", err)
+	}
+
+	SkopeoExportOCIFn = func(image, destDir, tmpdir string) error {
+		return os.MkdirAll(destDir, 0o755)
+	}
+
+	var driverPath string
+	selectStorageDriverFn = func(p string) (string, string) {
+		driverPath = p
+		return "overlay", "test seam"
+	}
+
+	var podmanArgs []string
+	var containersRootExistsAtPodman bool
+	CommandFn = func(name string, args ...string) *exec.Cmd {
+		if name == "unshare" {
+			return exec.Command("false")
+		}
+		if name == "podman" {
+			podmanArgs = append([]string(nil), args...)
+			_, err := os.Stat(staleRoot)
+			containersRootExistsAtPodman = !os.IsNotExist(err)
+		}
+		return exec.Command("true")
+	}
+
+	err := bootcViaContainer(Options{
+		ComposeFsBackend: true,
+		SourceImgref:     "containers-storage:ghcr.io/projectbluefin/dakota:latest",
+		TargetImgref:     "ghcr.io/projectbluefin/dakota:latest",
+		Target:           target,
+		ScratchDir:       scratch,
+		NeedsPull:        false,
+	})
+	if err != nil {
+		t.Fatalf("bootcViaContainer() error = %v", err)
+	}
+
+	if driverPath != scratch {
+		t.Errorf("selectStorageDriverFn called with %q, want %q", driverPath, scratch)
+	}
+	if containersRootExistsAtPodman {
+		t.Errorf("pre-existing %s still existed when podman was invoked", staleRoot)
+	}
+	if _, err := os.Stat(staleRoot); !os.IsNotExist(err) {
+		t.Errorf("pre-existing %s still exists after bootcViaContainer: stat err = %v", staleRoot, err)
+	}
+
+	joined := strings.Join(podmanArgs, " ")
+	if !strings.Contains(joined, "--root "+staleRoot) {
+		t.Errorf("podman args missing --root %s: %v", staleRoot, podmanArgs)
+	}
+	if !strings.Contains(joined, "--storage-driver overlay") {
+		t.Errorf("podman args missing --storage-driver overlay: %v", podmanArgs)
 	}
 }

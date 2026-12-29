@@ -693,7 +693,7 @@ func bootcViaContainer(opts Options) error {
 		var containersRoot, storageDriver string
 		if opts.ComposeFsBackend {
 			containersRoot = filepath.Join(scratch, "containers-root")
-			storageDriver, _ = selectStorageDriver(scratch)
+			storageDriver, _ = selectStorageDriverFn(scratch)
 		} else {
 			containersRoot = nonComposefsRoot
 			storageDriver = nonComposefsDriver
@@ -703,7 +703,7 @@ func bootcViaContainer(opts Options) error {
 		// the early RemoveAll when nonComposefsRoot is set handles this for
 		// the non-composefs path, so only do it for composefs here.
 		if opts.ComposeFsBackend {
-			if err := os.RemoveAll(nonComposefsRoot); err != nil && !os.IsNotExist(err) {
+			if err := os.RemoveAll(containersRoot); err != nil && !os.IsNotExist(err) {
 				progress.Substep(fmt.Sprintf("Warning: could not clear previous podman database: %v", err))
 			}
 		}
