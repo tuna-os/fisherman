@@ -90,28 +90,11 @@ func TestMediaInput(t *testing.T) {
 	}
 }
 
-func TestIsTboxSignal(t *testing.T) {
-	for _, tt := range []struct {
-		signal string
-		want   bool
-	}{
-		{"cmdline:root=tbox:", true},
-		{"cmdline:tacklebox.live.squashimg", true},
-		{"cmdline:root=live:", false},
-		{"cmdline:rd.live.image", false},
-		{"/run/ostree-live", false},
-		{"", false},
-	} {
-		if got := isTboxSignal(tt.signal); got != tt.want {
-			t.Errorf("isTboxSignal(%q) = %v, want %v", tt.signal, got, tt.want)
-		}
-	}
-}
-
-// A flattened tacklebox live root runs no booted container, so `bootc
-// status` has nothing to say; the probe falls back to the media input for
-// the live image, which is what a live install then deploys.
-func TestLiveTboxFallsBackToMediaInput(t *testing.T) {
+// A live root that runs no booted container gives `bootc status` nothing to
+// say; the probe falls back to the media input for the live image, which is
+// what a live install then deploys. Without it a frontend on dmsquash-live
+// media matches no catalog entry (tuna-os/ohio#471).
+func TestLiveFallsBackToMediaInput(t *testing.T) {
 	for _, tt := range []struct {
 		name     string
 		cmdline  string
@@ -120,6 +103,7 @@ func TestLiveTboxFallsBackToMediaInput(t *testing.T) {
 	}{
 		{"tbox root", "BOOT_IMAGE=vmlinuz root=tbox:/dev/sr0 quiet\n", "cmdline:root=tbox:", true},
 		{"tacklebox squashimg", "tacklebox.live.squashimg=/live.img quiet\n", "cmdline:tacklebox.live.squashimg", true},
+		{"dmsquash-live", "root=live:CDLABEL=LIVE rd.live.image quiet\n", "cmdline:root=live:", true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			host := &fakeHost{}

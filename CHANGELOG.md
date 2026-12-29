@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **The probe names the live image on dmsquash-live media.** `live.live_image`
+  fell back to `media-input.json` only on tacklebox media, so a frontend on
+  any other live root without a booted bootc image got no image, matched no
+  catalog entry and erased the disk for an install that failed
+  (tuna-os/ohio#471).
 - **`io.systemd.SysInstall.Run` carries the live session's locale, keymap
   and time zone.** fishermand read `copyLocale`, `copyKeymap` and
   `copyTimezone` and dropped them. After an install from gnome-setup,
