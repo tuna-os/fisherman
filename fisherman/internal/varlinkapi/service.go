@@ -280,6 +280,9 @@ func (s *Service) checkIdentity(hostname *string, user *User) []ValidationError 
 	}
 	if user != nil {
 		errs = append(errs, fromProblems(recipe.CheckUsername(user.Username))...)
+		if user.FullName != nil {
+			errs = append(errs, fromProblems(recipe.CheckFullname(*user.FullName))...)
+		}
 		if user.Password != nil {
 			errs = append(errs, fromProblems(recipe.CheckPassword(user.Password.Reveal()))...)
 		}

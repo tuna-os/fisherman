@@ -159,6 +159,17 @@ func TestValidate(t *testing.T) {
 			t.Fatal(got)
 		}
 	})
+	t.Run("invalid full name", func(t *testing.T) {
+		for _, bad := range []string{"Ada:Lovelace", "Ada\nLovelace", "Ada\x00Lovelace"} {
+			ok, errs := validate(t, newEnv(t, ""), map[string]any{"user": map[string]any{"username": "ada", "fullName": bad}}, true)
+			if ok || strings.Join(codes(errs), ",") != "user.fullname:fullname_invalid" {
+				t.Fatalf("fullName %q: ok=%v errs=%v", bad, ok, errs)
+			}
+		}
+		if ok, errs := validate(t, newEnv(t, ""), map[string]any{"user": map[string]any{"username": "ada", "fullName": ""}}, true); !ok {
+			t.Fatalf("empty fullName: %v", errs)
+		}
+	})
 	t.Run("unknown disk", func(t *testing.T) {
 		_, errs := validate(t, newEnv(t, ""), map[string]any{"disk": "/dev/nope"}, true)
 		if got := strings.Join(codes(errs), ","); got != "disk:disk_not_found" {
@@ -253,6 +264,13 @@ func TestConfigureTarget(t *testing.T) {
 	}
 	if err := c.Call(IfaceFisherman+".ConfigureTarget", map[string]any{"locale": "en US", "timeZone": "../etc"}, &out); err != nil || out.Configured || len(out.Errors) != 2 {
 		t.Fatalf("%+v %v", out, err)
+	}
+	for _, bad := range []string{"Alice:Bob", "Alice\nBob", "Alice\tBob"} {
+		if err := c.Call(IfaceFisherman+".ConfigureTarget", map[string]any{
+			"user": map[string]any{"username": "alice", "fullName": bad},
+		}, &out); err != nil || out.Configured || strings.Join(codes(out.Errors), ",") != "user.fullname:fullname_invalid" {
+			t.Fatalf("fullName %q: %+v %v", bad, out, err)
+		}
 	}
 	if err := c.Call(IfaceFisherman+".ConfigureTarget", map[string]any{
 		"user": map[string]any{"username": "alice", "fullName": "Alice", "password": "pw"}, "hostname": "tuna", "locale": "de_DE.UTF-8", "keymap": "de", "timeZone": "Europe/Berlin", "autologin": true}, &out); err != nil || !out.Configured {
