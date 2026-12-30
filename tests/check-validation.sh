@@ -303,9 +303,36 @@ flaky_vm_run() { # the first read of the receipt drops its connection
   esac
   fake_vm_run "$1"
 }
+flaky_collection_run() { # so does the first read of the collection record
+  case "$1" in
+    "cat $RECEIPT_COLLECTION/collection.json")
+      if [ ! -e "$RECEIPT_OUT/dropped-collection" ]; then
+        : >"$RECEIPT_OUT/dropped-collection"
+        echo "Connection timed out during banner exchange" >&2
+        return 255
+      fi ;;
+  esac
+  fake_vm_run "$1"
+}
+# Says not-yet-run, as fisherman does, when the collection was not copied.
+FAKE_FM_NEEDS_COLLECTION=$(mktemp)
+cat >"$FAKE_FM_NEEDS_COLLECTION" <<SH
+#!/bin/sh
+prev=""
+for a in "\$@"; do
+  if [ "\$prev" = --collection ] && [ ! -e "\$a/collection.json" ]; then
+    echo '{"outcome":"not-yet-run"}'; exit 1
+  fi
+  prev="\$a"
+done
+exec "$FAKE_FM_HONEST" "\$@"
+SH
+chmod +x "$FAKE_FM_NEEDS_COLLECTION"
 down_vm_run() { echo "Connection timed out during banner exchange" >&2; return 255; }
 expect_exit "receipt: one dropped connection → read again (exit 0)" 0 \
   check_boot_receipt flaky_vm_run "$RECEIPT_OUT/flaky" "$FAKE_FM_HONEST"
+expect_exit "receipt: dropped connection on the collection → read again (exit 0)" 0 \
+  check_boot_receipt flaky_collection_run "$RECEIPT_OUT/flaky-collection" "$FAKE_FM_NEEDS_COLLECTION"
 expect_exit "receipt: unreachable system → reported as such, not as missing (exit 0)" 0 \
   sh -c 'printf "%s" "$1" | grep -q "could not read.*banner exchange" && ! printf "%s" "$1" | grep -q "is missing"' \
   sh "$(check_boot_receipt down_vm_run "$RECEIPT_OUT/down" "$FAKE_FM_HONEST" 2>&1)"
@@ -313,7 +340,7 @@ rm -f "$RECEIPT_VM/var/lib/fisherman/install-receipt.json"
 expect_exit "receipt: no receipt on the installed system → caught (exit 1)" 1 \
   check_boot_receipt fake_vm_run "$RECEIPT_OUT/missing" "$FAKE_FM_HONEST"
 
-rm -rf "$RECEIPT_VM" "$RECEIPT_OUT" "$FAKE_FM_HONEST" "$FAKE_FM_ALWAYS"
+rm -rf "$RECEIPT_VM" "$RECEIPT_OUT" "$FAKE_FM_HONEST" "$FAKE_FM_ALWAYS" "$FAKE_FM_NEEDS_COLLECTION"
 
 # ── bootc store reuse identity (scripts/store-reuse-lib.sh, #384) ────────
 #
