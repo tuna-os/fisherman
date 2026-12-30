@@ -126,7 +126,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NotCancellable`, because a started migration cannot stop. Tested with
   fakes only. tunaOS removes the live account at the first start from the
   disk (`medium-live-undo`); on a medium without that it stays, and the
-  install warns (tunaOS#4908).
+  install warns (tunaOS#4908). Docs: FISHERMAND.md ("Migrate the running
+  system").
+
 - **The install checks `diskIdentity` again right before it partitions**
   (part of #371). The pre-flight check could pass and the device the path
   names change before the partition table is written (a disk swapped, or
