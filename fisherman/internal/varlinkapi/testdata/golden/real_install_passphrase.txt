@@ -39,8 +39,8 @@ umount -R $ROOT/run/fishermand/install-$N/mnt/boot
 umount -R $ROOT/run/fishermand/install-$N/mnt/root
 cryptsetup close $MAPPER
 cryptsetup open --test-passphrase --key-file=$ROOT/run/fishermand/empty-key-$N --disable-external-tokens --token-type=fisherman-keyslots-only /dev/fake1p4
-crypt: cryptsetup luksDump /dev/fake1p4
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
 crypt: cryptsetup luksUUID /dev/fake1p4
-crypt: cryptsetup luksDump /dev/fake1p4
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
 crypt: systemd-cryptenroll --wipe-slot=0 --password /dev/fake1p4 <new secret 21 bytes> <unlock secret 64 bytes>
-crypt: cryptsetup luksDump /dev/fake1p4
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
