@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -387,13 +388,15 @@ func (c *installRun) partition(ctx context.Context) error {
 }
 
 // repartEnv makes systemd-repart say what it does, on its stderr. The
-// failed event carries only the last line, and on Snapper (tunaOS#5593) that
+// failed event carries only one line, and on Snapper (tunaOS#5593) that
 // was "Informing kernel about changed partitions..." with no reason after
 // it; the lines before a failure go to the journal (logStderr). The target
 // is explicit: a program with no controlling terminal reads
 // systemd.log_target= from the kernel command line, which could send the
-// lines to the kernel log instead.
-var repartEnv = []string{"SYSTEMD_LOG_LEVEL=debug", "SYSTEMD_LOG_TARGET=console"}
+// lines to the kernel log instead. console-prefixed marks each line with its
+// priority, so that the failed event can name the error and not a debug line
+// printed after it (see tail).
+var repartEnv = []string{"SYSTEMD_LOG_LEVEL=debug", "SYSTEMD_LOG_TARGET=console-prefixed"}
 
 // logStderr writes the last lines a failed program printed to fishermand's
 // journal at warning level, one record per line, so the reason a one-line
@@ -432,8 +435,12 @@ var repartCopyRe = regexp.MustCompile(`^.* → (\S+) \d+(\.\d+)?[KMGT]?/\d+(\.\d
 //   - sd_notify datagrams (X_SYSTEMD_PHASE_PROGRESS=N, with
 //     X_SYSTEMD_PHASE=copying-partition) on the NOTIFY_SOCKET the command
 //     runner gives repart. They name no partition, so the partitions are
-//     counted in definition order: a percentage below the last one starts
-//     the next partition.
+//     counted in definition order: repart sends the phase without a
+//     percentage when it starts to copy the next one.
+//
+// Either way the last percentage heard for a partition can be far below 100
+// (repart sends at most one per 100 ms), so the start of the next partition
+// completes the earlier ones.
 type copyProgress struct {
 	c     *installRun
 	mu    sync.Mutex
@@ -443,12 +450,11 @@ type copyProgress struct {
 	done  map[string]float64 // fraction of each partition copied
 	last  int                // last percentage sent for the step
 	src   string             // "stderr" or "notify": the first source heard
-	idx   int                // partition the notify percentages belong to
-	prev  int                // last notify percentage
+	idx   int                // partition being copied, -1 before the first
 }
 
 func (c *installRun) newCopyProgress() *copyProgress {
-	p := &copyProgress{c: c, size: map[string]float64{}, done: map[string]float64{}, last: -1, idx: -1, prev: -1}
+	p := &copyProgress{c: c, size: map[string]float64{}, done: map[string]float64{}, last: 10, idx: -1}
 	for _, d := range c.defs {
 		sz := float64(c.partitionOf(d).SizeBytes)
 		p.order = append(p.order, d.FileName)
@@ -459,12 +465,28 @@ func (c *installRun) newCopyProgress() *copyProgress {
 	return p
 }
 
+// start makes order[i] the partition being copied: repart copies them one
+// after the other, so the earlier ones are complete.
+func (p *copyProgress) start(i int) {
+	if i <= p.idx {
+		return
+	}
+	p.idx = i
+	for _, f := range p.order[:i] {
+		p.done[f] = 1
+	}
+}
+
 // apply records that file is n percent copied and sends the step's progress.
 func (p *copyProgress) apply(file string, n int) {
+	p.done[file] = float64(n) / 100
+	p.send()
+}
+
+func (p *copyProgress) send() {
 	if p.total <= 0 {
 		return
 	}
-	p.done[file] = float64(n) / 100
 	var copied float64
 	for f, frac := range p.done {
 		copied += p.size[f] * frac
@@ -494,7 +516,9 @@ func (p *copyProgress) onStderr(line string) {
 		return
 	}
 	p.src = "stderr"
-	p.apply(filepath.Base(m[1]), n)
+	file := filepath.Base(m[1])
+	p.start(slices.Index(p.order, file))
+	p.apply(file, n)
 }
 
 // onNotify reads one sd_notify datagram of repart.
@@ -510,7 +534,7 @@ func (p *copyProgress) onNotify(msg string) {
 			}
 		}
 	}
-	if !copying || pct < 0 || pct > 100 || len(p.order) == 0 {
+	if !copying || pct > 100 || len(p.order) == 0 {
 		return
 	}
 	p.mu.Lock()
@@ -518,14 +542,13 @@ func (p *copyProgress) onNotify(msg string) {
 	if p.src == "stderr" {
 		return
 	}
-	p.src = "notify"
-	switch {
-	case p.idx < 0:
-		p.idx = 0
-	case pct < p.prev && p.idx < len(p.order)-1:
-		p.idx++
+	if pct < 0 { // the next partition starts
+		p.start(min(p.idx+1, len(p.order)-1))
+		p.send()
+		return
 	}
-	p.prev = pct
+	p.src = "notify"
+	p.start(0) // a percentage before any start is the first partition's
 	p.apply(p.order[p.idx], pct)
 }
 

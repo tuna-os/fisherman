@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -53,7 +55,7 @@ type Commander interface {
 }
 
 // CmdError is a failed command. It names the program and the exit status,
-// plus the tail of stderr unless the command was Quiet. It never carries
+// plus the line of stderr that says why (see tail) unless the command was Quiet. It never carries
 // the arguments: they name devices, slots and paths, and the failed event
 // shows the message to the user.
 //
@@ -204,10 +206,59 @@ func (l *notifyListener) close() {
 	_ = os.RemoveAll(l.dir)
 }
 
-// tail keeps the last line of s that says something, at most 300 bytes.
+// priorityRe is the syslog priority systemd puts before each line with
+// SYSTEMD_LOG_TARGET=console-prefixed: facility*8 + severity, "<27>" for an
+// error of a daemon and "<31>" for its debug lines.
+var priorityRe = regexp.MustCompile(`^<(\d{1,3})>`)
+
+// escapeRe matches the terminal control sequences of a redrawn progress bar.
+var escapeRe = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+type stderrLine struct {
+	text     string
+	severity int // syslog severity 0..7, or -1 when the line names none
+}
+
+// stderrLines splits s into the lines that say something, without their
+// priority prefixes. A carriage return ends a line too: progress output
+// redraws itself with it.
+func stderrLines(s string) []stderrLine {
+	var out []stderrLine
+	for _, l := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		severity := -1
+		l = escapeRe.ReplaceAllString(l, "")
+		if m := priorityRe.FindStringSubmatch(l); m != nil {
+			n, _ := strconv.Atoi(m[1]) // at most three digits
+			severity, l = n&7, l[len(m[0]):]
+		}
+		if l = strings.TrimRight(l, " \t"); strings.TrimSpace(l) != "" {
+			out = append(out, stderrLine{l, severity})
+		}
+	}
+	return out
+}
+
+// tail keeps the line of s that says why, at most 300 bytes: the last error
+// line, else the last line that is not a debug line, else the last line. For
+// a program that names no priorities that is its last line. At debug level
+// the cleanup after a failure prints more lines than the failure itself.
 func tail(s string) string {
-	lines := strings.Split(strings.TrimSpace(s), "\n")
-	last := strings.TrimSpace(lines[len(lines)-1])
+	var last, plain, failed string
+	for _, l := range stderrLines(s) {
+		last = strings.TrimSpace(l.text)
+		if l.severity != 7 {
+			plain = last
+		}
+		if l.severity >= 0 && l.severity <= 3 {
+			failed = last
+		}
+	}
+	for _, v := range []string{failed, plain} {
+		if v != "" {
+			last = v
+			break
+		}
+	}
 	if len(last) > 300 {
 		last = last[len(last)-300:]
 	}
@@ -220,15 +271,12 @@ const (
 	stderrLogBytes = 16 << 10
 )
 
-// tailLines keeps the last n lines of s that say something, at most max
-// bytes counted from the end. A carriage return ends a line too: progress
-// output redraws itself with it.
+// tailLines keeps the last n lines of s that say something, without their
+// priority prefixes, at most max bytes counted from the end.
 func tailLines(s string, n, max int) string {
 	var keep []string
-	for _, l := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		if l = strings.TrimRight(l, " \t"); strings.TrimSpace(l) != "" {
-			keep = append(keep, l)
-		}
+	for _, l := range stderrLines(s) {
+		keep = append(keep, l.text)
 	}
 	if len(keep) > n {
 		keep = keep[len(keep)-n:]

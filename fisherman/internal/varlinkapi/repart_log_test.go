@@ -117,7 +117,7 @@ func TestRealInstallRepartFailureLogsItsStderr(t *testing.T) {
 	if strings.Contains(ie.Message, "Operation not permitted") {
 		t.Errorf("the user-facing message carries the journal lines: %q", ie.Message)
 	}
-	if !slices.Contains(env, "SYSTEMD_LOG_LEVEL=debug") || !slices.Contains(env, "SYSTEMD_LOG_TARGET=console") {
+	if !slices.Contains(env, "SYSTEMD_LOG_LEVEL=debug") || !slices.Contains(env, "SYSTEMD_LOG_TARGET=console-prefixed") {
 		t.Errorf("repart env = %q", env)
 	}
 	got := journal.String()
@@ -132,5 +132,62 @@ func TestRealInstallRepartFailureLogsItsStderr(t *testing.T) {
 	}
 	if strings.Contains(got, "x pass phrase") {
 		t.Error("the journal carries the passphrase")
+	}
+}
+
+// TestRealInstallRepartFailureNamesTheErrorNotTheDebugLog: at debug level the
+// cleanup after a failed copy prints more lines than the error (libcryptsetup
+// releasing the device), and the failed event must still name the error.
+// console-prefixed puts the syslog priority, with the daemon facility, before
+// each line: 27 is an error, 31 is debug.
+func TestRealInstallRepartFailureNamesTheErrorNotTheDebugLog(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh is needed")
+	}
+	fx := newInstallFixture(t, false)
+	var journal bytes.Buffer
+	fx.real.Log = slog.New(slog.NewTextHandler(&journal, nil))
+	const script = `printf '%s\n' "<27>Failed to copy in data from '/dev/x': Input/output error" '<31># Releasing crypt device /dev/sdb3 context.' >&2; exit 1`
+	fx.cmd.hook = func(ctx context.Context, name string, args []string, o CmdOpts) ([]byte, error, bool) {
+		if name != "systemd-repart" {
+			return nil, nil, false
+		}
+		out, err := SystemCommander().Run(ctx, "sh", []string{"-c", script}, o)
+		return out, err, true
+	}
+	err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "luks_passphrase", Passphrase: ptr(Secret("x pass phrase"))}), &recReporter{})
+	var ie *InstallError
+	if !errors.As(err, &ie) {
+		t.Fatalf("err = %v, want an InstallError", err)
+	}
+	if !strings.HasSuffix(ie.Message, "exit status 1: Failed to copy in data from '/dev/x': Input/output error") {
+		t.Errorf("message = %q", ie.Message)
+	}
+	got := journal.String()
+	for _, want := range []string{"Input/output error", `line="# Releasing crypt device /dev/sdb3 context."`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("journal lacks %s:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "<27>") || strings.Contains(got, "<31>") {
+		t.Errorf("the journal carries the priority prefixes:\n%s", got)
+	}
+}
+
+func TestTailPicksTheErrorLine(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"no prefixes", "a\nb\n\n", "b"},
+		{"error before debug", "<27>boom\n<31>cleanup", "boom"},
+		{"error before info", "<27>boom\n<30>done", "boom"},
+		{"last error", "<27>first\n<27>second\n<31>x", "second"},
+		{"no error line", "<28>careful\n<31>x", "careful"},
+		{"unprefixed child output", "mkfs: bad\n<31>x", "mkfs: bad"},
+		{"debug only", "<31>one\n<31>two", "two"},
+		{"progress redraws", "a 1%\rboom\r\x1b[K\r", "boom"},
+		{"empty", "", ""},
+	} {
+		if got := tail(tc.in); got != tc.want {
+			t.Errorf("%s: tail(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
+		}
 	}
 }
