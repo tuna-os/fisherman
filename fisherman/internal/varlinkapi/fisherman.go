@@ -136,13 +136,8 @@ func (s *Service) registerFisherman(srv *varlink.Server) {
 		if !p.Confirmed {
 			return fishermanErr("NotConfirmed", nil)
 		}
-		errs, disk, err := s.validate(ctx, p.Config, false)
-		if err != nil {
-			return err
-		}
-		if len(errs) > 0 || disk == nil {
-			return fishermanErr("InvalidConfig", map[string]any{"errors": errs})
-		}
+		// begin comes before the check, not after it: probing the disks can
+		// take seconds, and a Cancel in that time must stop the install.
 		// The install outlives the caller: only an explicit Cancel stops
 		// it. A dropped connection just stops the event stream.
 		ictx, finish, err := s.begin(context.WithoutCancel(ctx))
@@ -152,6 +147,22 @@ func (s *Service) registerFisherman(srv *varlink.Server) {
 			return fishermanErr("InstallInProgress", nil)
 		default:
 			return fishermanErr("AlreadyInstalled", nil)
+		}
+		cctx, stop := checkContext(ctx, ictx)
+		errs, disk, err := s.validate(cctx, p.Config, false)
+		stop()
+		if ictx.Err() != nil {
+			s.log.Info("install cancelled during the check")
+			finish(false)
+			return w.Reply(Event{Event: EvCancelled, Message: ptr(cancelledInCheck)}, false)
+		}
+		if err != nil {
+			finish(false)
+			return err
+		}
+		if len(errs) > 0 || disk == nil {
+			finish(false)
+			return fishermanErr("InvalidConfig", map[string]any{"errors": errs})
 		}
 		final := s.runInstall(ictx, s.planFor(p.Config, *disk), func(ev Event) {
 			_ = w.Reply(ev, true) // a write error means the client left

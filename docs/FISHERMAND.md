@@ -100,11 +100,15 @@ That file carries an AppStream component with an `agreement` of type
 
 The daemon enforces this state machine:
 
-1. `idle`: `Install` with `confirmed: true` and a valid config moves to
-   `installing`.
+1. `idle`: `Install` with `confirmed: true` moves to `installing`. The
+   daemon then checks the config and the disks. A config that is not valid
+   fails with `InvalidConfig` and returns to `idle`.
 2. `installing`: another `Install` fails with `InstallInProgress`. Only
    `Cancel` stops the install; a dropped connection only stops that
-   client's event stream, never the install.
+   client's event stream, never the install. A `Cancel` during the check
+   stops the install too: the only event is then `cancelled`, with no
+   `stepId`, and the disk is unchanged. A `Cancel` that arrives before the
+   `Install` call stops nothing and answers `wasInstalling: false`.
 3. A failed or cancelled install returns to `idle`. You can retry.
 4. A complete install moves to `installed`. `Handoff` works. Another
    `Install` fails with `AlreadyInstalled`.

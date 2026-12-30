@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **A `Cancel` while fishermand still checks the disks stops the install.**
+  `Install` and `io.systemd.SysInstall.Run` counted as installing only after
+  the check. A `Cancel` in that time got `wasInstalling: false` and was
+  forgotten, and the install then erased the disk. Now the install counts
+  from the accepted call. The stream ends with `cancelled`, and `Run` fails
+  with `ECANCELED`.
 - **The probe names the live image on dmsquash-live media.** `live.live_image`
   fell back to `media-input.json` only on tacklebox media, so a frontend on
   any other live root without a booted bootc image got no image, matched no

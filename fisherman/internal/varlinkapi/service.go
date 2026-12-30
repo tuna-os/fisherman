@@ -81,8 +81,13 @@ var (
 	errAlreadyInstalled = errors.New("the system is already installed")
 )
 
-// begin moves idle to installing. The returned context is cancelled by
-// Cancel only; callers pass a detached context so a dropped connection
+// cancelledInCheck is the message of an install that Cancel stopped before
+// the executor started.
+const cancelledInCheck = "Installation cancelled before it changed the disk"
+
+// begin moves idle to installing. Callers call it before they check the disk,
+// so that Cancel finds the install during the check too. The returned context
+// is cancelled by Cancel only; callers pass a detached context so a dropped connection
 // never cancels the install. finish must be called exactly once.
 func (s *Service) begin(parent context.Context) (context.Context, func(ok bool), error) {
 	s.mu.Lock()
@@ -145,6 +150,15 @@ func (s *Service) runInstall(ctx context.Context, plan InstallPlan, emit func(Ev
 		ev.Reason, ev.Message, ev.NextAction = ptr(ReasonInternal), ptr(err.Error()), ptr(ActionReportBug)
 		return ev
 	}
+}
+
+// checkContext returns the context for the check that comes before the
+// executor starts. It ends when Cancel ends install, and also when the client
+// of call leaves. Call stop when the check is over.
+func checkContext(call, install context.Context) (ctx context.Context, stop func()) {
+	ctx, cancel := context.WithCancel(call)
+	unlink := context.AfterFunc(install, cancel)
+	return ctx, func() { unlink(); cancel() }
 }
 
 // ---- validation -----------------------------------------------------------
