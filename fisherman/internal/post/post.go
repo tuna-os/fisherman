@@ -33,12 +33,15 @@ var RemoveAllFn = os.RemoveAll
 // may run only a short list of commands.
 var IsMountPointFn = isMountPoint
 
+// mountinfoPath is the file isMountPoint reads. Tests point it at a fixture.
+var mountinfoPath = "/proc/self/mountinfo"
+
 func isMountPoint(path string) bool {
 	path = filepath.Clean(path)
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
-	data, err := os.ReadFile("/proc/self/mountinfo")
+	data, err := os.ReadFile(mountinfoPath)
 	if err != nil {
 		return false
 	}
