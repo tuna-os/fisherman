@@ -63,6 +63,27 @@ type Definition struct {
 // A nil key file is intended: repart enrolls an empty passphrase, which
 // utah-sysinstall-post unlocks and gnome-setup's recovery key page replaces.
 func Generate(t Table, rootNode string, tpm2 bool) ([]Definition, error) {
+	return generate(t, rootNode, tpm2, nil)
+}
+
+// GenerateMigrate is the layout for an install that moves the running system
+// (io.tunaos.Install.Migrate): the same partitions, labels, encryption and
+// file names as Generate, but nothing is copied. The ESP and /boot stay
+// unformatted, because medium-migrate-finish copies the medium's over them
+// and refuses a partition that is smaller.
+//
+// The root gets Format=btrfs. repart has no way to make an empty LUKS2
+// volume: with neither Format= nor CopyBlocks= it picks ext4, and
+// Format=empty skips the encryption with the file system. `btrfs device add
+// -f` wipes that file system. rootMinBytes makes repart refuse a gap that is
+// too small for the root; CopyBlocks= does that in Generate.
+func GenerateMigrate(t Table, rootNode string, tpm2 bool, rootMinBytes int64) ([]Definition, error) {
+	return generate(t, rootNode, tpm2, &rootMinBytes)
+}
+
+// generate writes the definitions; a non-nil migrateRoot is the minimum size
+// of the root of GenerateMigrate.
+func generate(t Table, rootNode string, tpm2 bool, migrateRoot *int64) ([]Definition, error) {
 	if len(t.Partitions) == 0 {
 		return nil, fmt.Errorf("repart: empty partition table")
 	}
@@ -84,7 +105,12 @@ func Generate(t Table, rootNode string, tpm2 bool) ([]Definition, error) {
 		lines := []string{
 			"[Partition]",
 			"Type=" + strings.ToLower(p.Type),
-			"CopyBlocks=/dev/disk/by-partuuid/" + strings.ToLower(p.PartUUID),
+		}
+		switch {
+		case migrateRoot == nil:
+			lines = append(lines, "CopyBlocks=/dev/disk/by-partuuid/"+strings.ToLower(p.PartUUID))
+		case p.Node == rootNode:
+			lines = append(lines, "Format=btrfs", fmt.Sprintf("SizeMinBytes=%d", *migrateRoot))
 		}
 		if p.Name != "" {
 			lines = append(lines, "Label="+p.Name)

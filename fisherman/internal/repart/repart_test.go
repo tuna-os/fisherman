@@ -262,3 +262,38 @@ func TestHasTPM2(t *testing.T) {
 		t.Error("missing sysfs file means no TPM2")
 	}
 }
+
+// TestGenerateMigrate: the layout of an install that moves the live root has
+// the partitions of a copy, copies nothing, and keeps the file names that map
+// a partition to its role.
+func TestGenerateMigrate(t *testing.T) {
+	copied, err := Generate(grubMedium(), "/dev/vda3", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defs, err := GenerateMigrate(grubMedium(), "/dev/vda3", true, 23*gib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defs) != len(copied) {
+		t.Fatalf("got %d definitions, want %d", len(defs), len(copied))
+	}
+	for i, d := range defs {
+		if d.FileName != copied[i].FileName {
+			t.Errorf("file name %s, want %s", d.FileName, copied[i].FileName)
+		}
+		if strings.Contains(d.Text, "CopyBlocks") {
+			t.Errorf("%s copies:\n%s", d.FileName, d.Text)
+		}
+	}
+	want := "[Partition]\nType=" + strings.ToLower(rootType) +
+		"\nFormat=btrfs\nSizeMinBytes=24696061952\nLabel=root\nEncrypt=key-file+tpm2\nTPM2PCRs=7\n"
+	if defs[2].Text != want {
+		t.Errorf("root = %q\nwant   %q", defs[2].Text, want)
+	}
+	want = "[Partition]\nType=" + strings.ToLower(bootType) +
+		"\nLabel=boot\nSizeMinBytes=1073741824\nSizeMaxBytes=1073741824\n"
+	if defs[1].Text != want {
+		t.Errorf("/boot = %q\nwant    %q", defs[1].Text, want)
+	}
+}

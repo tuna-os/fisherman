@@ -126,9 +126,16 @@ func (r Real) Probe(ctx context.Context) (ProbeResult, error) {
 	if live.LiveImage != "" {
 		res.Live.LiveImage = ptr(live.LiveImage)
 	}
-	res.Handoff, err = r.DecideHandoff(ctx)
-	if err != nil {
-		return ProbeResult{}, err
+	var medium *seedMedium
+	res.Handoff, medium = r.decideHandoff(ctx)
+	if medium != nil {
+		// The live root names its zram sprout as the source, so lsblk shows
+		// the medium with no mount and Disks offers it.
+		for i := range res.Disks {
+			if d := &res.Disks[i]; d.Eligible && (medium.under[d.Path] || d.Path == medium.disk) {
+				d.Eligible, d.ExcludedReason = false, ptr(probe.ExcludedBootDisk)
+			}
+		}
 	}
 	return res, nil
 }

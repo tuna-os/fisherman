@@ -137,6 +137,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ✨ Features
 
+- **`fishermand` moves the running system to the disk on a btrfs seed medium**
+  (tunaOS#4908). When `io.tunaos.Install.Migrate.Check` says that the live
+  session can migrate, the install makes the partitions and the LUKS2 root,
+  calls `Run`, runs `medium-migrate-finish` and configures the running root.
+  The session goes on without a restart, and `Handoff("migrate")` succeeds.
+  Every other medium is copied as before. New on the wire: failure reason
+  `migrate_failed`, next action `restart_medium`, and the `Cancel` error
+  `NotCancellable`, because a started migration cannot stop. Tested with
+  fakes only. tunaOS removes the live account at the first start from the
+  disk (`medium-live-undo`); on a medium without that it stays, and the
+  install warns (tunaOS#4908). Docs: FISHERMAND.md ("Migrate the running
+  system").
+
 - **The install checks `diskIdentity` again right before it partitions**
   (part of #371). The pre-flight check could pass and the device the path
   names change before the partition table is written (a disk swapped, or
