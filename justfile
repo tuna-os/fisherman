@@ -227,6 +227,11 @@ fuzz-recipe FUZZTIME="30s":
 fuzz-mediainput FUZZTIME="30s":
   cd fisherman && go test -run '^$' -fuzz '^FuzzParseMediaInput$' -fuzztime "{{ FUZZTIME }}" ./internal/mediainput
 
+# Mutation-test internal/postfix (no real disk/VM required). Fails below the
+# efficacy threshold in fisherman/.gremlins.yaml.
+mutation-postfix:
+  cd fisherman && go run github.com/go-gremlins/gremlins/cmd/gremlins@v0.6.0 unleash ./internal/postfix
+
 # Verify installation partitions and basic structure
 verify-installation LOOPDEV COMPOSEFS LUKS_PASSPHRASE="":
   #!/bin/bash
