@@ -14,6 +14,8 @@ type reporter struct {
 	cur   string
 	open  bool // cur started and not done
 	max   int  // highest overallPct sent
+	// commit asks the service to refuse Cancel from now on. Nil allows.
+	commit func() error
 }
 
 func newReporter(plan InstallPlan, emit func(Event)) *reporter {
@@ -123,6 +125,13 @@ func (r *reporter) Done(step string) {
 		return
 	}
 	r.finishLocked()
+}
+
+func (r *reporter) Commit() error {
+	if r.commit == nil {
+		return nil
+	}
+	return r.commit()
 }
 
 // finish closes the last open step. The service calls it when the Executor

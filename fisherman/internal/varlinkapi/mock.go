@@ -273,6 +273,10 @@ func (m *Mock) fail(plan InstallPlan, step string) *InstallError {
 		return &InstallError{Step: step, Reason: ReasonRepartError,
 			Message:    "systemd-repart exited with status 1: mock injected failure",
 			NextAction: ActionRetry}
+	case ReasonMigrate:
+		return &InstallError{Step: step, Reason: ReasonMigrate,
+			Message:    "moving the running system to the disk: mock injected failure. Restart from the installer medium and install again",
+			NextAction: ActionRestartMedium}
 	}
 	return &InstallError{Step: step, Reason: ReasonInternal, Message: "mock injected failure",
 		NextAction: ActionReportBug}

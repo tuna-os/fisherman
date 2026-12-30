@@ -218,12 +218,19 @@ func (s *Service) registerFisherman(srv *varlink.Server) {
 		}
 		s.mu.Lock()
 		cancel, done := s.cancel, s.done
+		if cancel != nil && s.committed {
+			s.mu.Unlock()
+			s.log.Info("cancel refused: the install passed its point of no return")
+			return fishermanErr("NotCancellable", nil)
+		}
+		if cancel != nil {
+			cancel() // under the lock: see commit
+		}
 		s.mu.Unlock()
 		if cancel == nil {
 			return w.Reply(map[string]any{"wasInstalling": false}, false)
 		}
 		s.log.Info("cancel requested")
-		cancel()
 		select {
 		case <-done: // the executor finished its cleanup
 		case <-ctx.Done():

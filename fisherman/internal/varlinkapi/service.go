@@ -41,6 +41,9 @@ type Service struct {
 	target TargetConfig
 	cancel context.CancelFunc
 	done   chan struct{}
+	// committed: the running install passed its point of no return, so
+	// Cancel is refused.
+	committed bool
 }
 
 // NewService returns a service over exec. A nil logger discards logs.
@@ -101,7 +104,7 @@ func (s *Service) begin(parent context.Context) (context.Context, func(ok bool),
 	}
 	ctx, cancel := context.WithCancel(parent)
 	done := make(chan struct{})
-	s.st, s.cancel, s.done = stateInstalling, cancel, done
+	s.st, s.cancel, s.done, s.committed = stateInstalling, cancel, done, false
 	return ctx, func(ok bool) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -116,11 +119,25 @@ func (s *Service) begin(parent context.Context) (context.Context, func(ok bool),
 	}, nil
 }
 
+// commit is Reporter.Commit for the install that runs on ctx. The lock makes
+// it atomic with Cancel: exactly one of the two wins.
+func (s *Service) commit(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.committed = true
+	s.log.Info("the install can no longer be cancelled")
+	return nil
+}
+
 // runInstall runs the executor and returns the terminal event. Progress
 // events go to emit as they happen. A nil final means the client went away
 // (the install was cancelled and cleaned up, and nobody is listening).
 func (s *Service) runInstall(ctx context.Context, plan InstallPlan, emit func(Event)) Event {
 	rep := newReporter(plan, emit)
+	rep.commit = func() error { return s.commit(ctx) }
 	s.log.Info("install started", "disk", plan.Disk.Path, "erase", plan.Erase,
 		"encryption", plan.Encryption.Type)
 	err := s.exec.Install(ctx, plan, rep)

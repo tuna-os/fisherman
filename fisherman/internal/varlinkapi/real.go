@@ -15,16 +15,18 @@ import (
 )
 
 // Real is the executor that changes real disks. Requirements, Probe,
-// Install, the CryptEnroll calls, Shutdown and the reboot handoff are
-// implemented. The migrate and soft_reboot handoffs stay deferred to
-// tunaOS#4908 and tunaOS#4909 (see DecideHandoff).
+// Install, the CryptEnroll calls, Shutdown and the reboot and migrate
+// handoffs are implemented. The soft_reboot handoff stays deferred to
+// tunaOS#4909 (see DecideHandoff).
 //
 // Every host program runs through Cmd, so unit tests substitute a fake and
 // pin the command lines. The install model is the one of ADR 0018: the
 // medium is a GPT image, systemd-repart mirrors it onto the target with
 // CopyBlocks=, the user's passphrase replaces the empty keyslot, the
 // postfix fixups run on the mounted copy, ConfigureTarget writes the
-// account and locale, and everything unmounts and closes.
+// account and locale, and everything unmounts and closes. A btrfs seed medium
+// whose migrate service says so installs without a copy and without a restart
+// (migrate.go).
 type Real struct {
 	// SysRoot is the sysfs root ("/sys" in production). Tests point it at
 	// a fixture tree for the TPM2 and Intel RST checks.
@@ -65,6 +67,13 @@ type Real struct {
 	// Log is fishermand's journal, for what a failed host program printed
 	// that the user-facing message leaves out. Nil discards it.
 	Log *slog.Logger
+	// MigrateSocket, MigrateFinish and SeedDevPath are the parts of the
+	// medium's migrate contract (migrate.go): the Varlink socket, the script
+	// that makes the disk bootable, and the file that names the seed device.
+	// Empty means the paths of the tunaOS medium.
+	MigrateSocket string
+	MigrateFinish string
+	SeedDevPath   string
 }
 
 var _ Executor = Real{}
@@ -203,21 +212,34 @@ func (r Real) Handoff(ctx context.Context, mode string) (bool, error) {
 	if run == nil {
 		run = handoffRunner(r.cmd())
 	}
-	return handoff.Handoff(ctx, run, mode)
+	return handoff.Handoff(ctx, run, mode, r.migrateState() == migrateDone)
 }
 
-// DecideHandoff implements Handoffer. It decides reboot everywhere for now:
-// handoff.Decide would pick migrate for a btrfs root and soft_reboot for
-// EL10, but both modes fail with handoff.ErrDeferred until their mechanism
-// lands, and a frontend that was told migrate would show a page for a
-// handoff that cannot run.
+// DecideHandoff implements Handoffer. Before an install it says migrate when
+// the install will move the running system (willMigrate); afterwards it says
+// what the install did. An answer that cannot be read means reboot.
 //
-// TODO(tunaOS#4908, tunaOS#4909): feed handoff.Facts (root filesystem of
-// the medium, EL base) here once the migrate and soft-reboot hooks exist.
-// The decision matrix itself is already tested in handoff.Decide.
-func (r Real) DecideHandoff(context.Context) (HandoffDecision, error) {
-	mode, reason := handoff.Decide(handoff.Facts{})
-	return HandoffDecision{Mode: mode, Reason: reason}, nil
+// TODO(tunaOS#4909): feed handoff.Facts.EL here once the soft-reboot hook
+// exists. A frontend that was told soft_reboot now would show a page for a
+// handoff that cannot run.
+func (r Real) DecideHandoff(ctx context.Context) (HandoffDecision, error) {
+	d, _ := r.decideHandoff(ctx)
+	return d, nil
+}
+
+// decideHandoff also returns the medium when a coming install migrates.
+func (r Real) decideHandoff(ctx context.Context) (HandoffDecision, *seedMedium) {
+	var f handoff.Facts
+	var m *seedMedium
+	switch r.migrateState() {
+	case migrateDone:
+		f.Migrates = true
+	case "":
+		m, _ = r.willMigrate(ctx)
+		f.Migrates = m != nil
+	}
+	mode, reason := handoff.Decide(f)
+	return HandoffDecision{Mode: mode, Reason: reason}, m
 }
 
 // mediumRoot finds the live medium: the disk holding the booted root, and
@@ -244,14 +266,35 @@ func (r Real) mediumRoot(ctx context.Context) (disk, rootNode string, err error)
 	if err != nil {
 		return "", "", fmt.Errorf("real executor: %w", err)
 	}
-	out, err := r.cmd().Run(ctx, "lsblk", []string{"-rno", "PKNAME", rootNode}, CmdOpts{})
+	disk, err = r.parentDisk(ctx, rootNode)
+	return disk, rootNode, err
+}
+
+// parentDisk is the disk that holds a partition of the medium.
+func (r Real) parentDisk(ctx context.Context, node string) (string, error) {
+	out, err := r.cmd().Run(ctx, "lsblk", []string{"-rno", "PKNAME", node}, CmdOpts{})
 	if err != nil {
-		return "", "", fmt.Errorf("real executor: finding the medium disk: %w", err)
+		return "", fmt.Errorf("real executor: finding the medium disk: %w", err)
 	}
 	if parent := strings.TrimSpace(string(out)); parent != "" {
-		return "/dev/" + parent, rootNode, nil
+		return "/dev/" + parent, nil
 	}
-	return "", "", fmt.Errorf("real executor: no parent disk for %s", rootNode)
+	return "", fmt.Errorf("real executor: no parent disk for %s", node)
+}
+
+// partitionTable reads the GPT of the medium.
+func (r Real) partitionTable(ctx context.Context, disk string) (repart.Table, error) {
+	sfdisk := r.Sfdisk
+	if sfdisk == nil {
+		sfdisk = func(ctx context.Context, disk string) ([]byte, error) {
+			return r.cmd().Run(ctx, "sfdisk", []string{"--json", disk}, CmdOpts{})
+		}
+	}
+	raw, err := sfdisk(ctx, disk)
+	if err != nil {
+		return repart.Table{}, fmt.Errorf("real executor: sfdisk for %s: %w", disk, err)
+	}
+	return repart.ParseSfdisk(raw, disk)
 }
 
 // Definitions generates the systemd-repart definitions for the live medium:
@@ -263,17 +306,7 @@ func (r Real) Definitions(ctx context.Context) ([]repart.Definition, error) {
 	if err != nil {
 		return nil, err
 	}
-	sfdisk := r.Sfdisk
-	if sfdisk == nil {
-		sfdisk = func(ctx context.Context, disk string) ([]byte, error) {
-			return r.cmd().Run(ctx, "sfdisk", []string{"--json", disk}, CmdOpts{})
-		}
-	}
-	raw, err := sfdisk(ctx, disk)
-	if err != nil {
-		return nil, fmt.Errorf("real executor: sfdisk for %s: %w", disk, err)
-	}
-	table, err := repart.ParseSfdisk(raw, disk)
+	table, err := r.partitionTable(ctx, disk)
 	if err != nil {
 		return nil, err
 	}

@@ -4,18 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/tuna-os/fisherman/internal/crypt"
-	"net"
-	"os/exec"
-	"slices"
 )
 
 // fakeCmd is the Commander of the unit tests: it records every command line
@@ -332,8 +332,9 @@ func contains(s []int, v int) bool {
 
 // recReporter records Install events.
 type recReporter struct {
-	mu     sync.Mutex
-	events []string
+	mu        sync.Mutex
+	events    []string
+	commitErr error
 }
 
 func (r *recReporter) add(s string) {
@@ -349,6 +350,10 @@ func (r *recReporter) Progress(step string, pct int, msg string) {
 }
 func (r *recReporter) Warn(step, msg string) { r.add("warn " + step + ": " + msg) }
 func (r *recReporter) Done(step string)      { r.add("done " + step) }
+func (r *recReporter) Commit() error {
+	r.add("commit")
+	return r.commitErr
+}
 
 func (r *recReporter) started() []string {
 	var out []string
@@ -408,6 +413,7 @@ func newInstallFixture(t *testing.T, tpm bool) *installFixture {
 		CmdlinePath: cmdline, Root: root, Cmd: fx.cmd, WorkDir: fx.work,
 		Enroller:        crypt.NewEnroller(fx.crypt),
 		NoFirmwareEntry: false,
+		MigrateSocket:   filepath.Join(root, "no-migrate-service"),
 		EFIVars:         filepath.Join(root, "efivars"),
 		DiskExists:      func(string) bool { return true },
 		SetFATSerial: func(dev string, serial uint32) error {

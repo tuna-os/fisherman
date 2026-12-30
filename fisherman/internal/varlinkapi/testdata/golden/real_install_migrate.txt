@@ -1,0 +1,24 @@
+lsblk -nrspo NAME $ROOT/dev/fakemed3
+lsblk -rno PKNAME $ROOT/dev/fakemed3
+sfdisk --json /dev/fakemed
+lsblk -J -b -p -o NAME,KNAME,TYPE,SIZE,MODEL,VENDOR,TRAN,RM,HOTPLUG,RO,SERIAL,WWN,MOUNTPOINTS
+wipefs --all --force /dev/fake1
+udevadm settle
+blockdev --getss /dev/fake1
+systemd-repart --dry-run=no --definitions=$ROOT/run/fishermand/install-$N/repart.d --empty=force --sector-size=512 --key-file=$ROOT/run/fishermand/luks-transient/pending-install-$N --pretty=no --json=short --no-pager /dev/fake1
+udevadm settle
+cryptsetup luksUUID /dev/fake1p4
+cryptsetup open --test-passphrase --key-file=$ROOT/run/fishermand/empty-key-$N --disable-external-tokens --token-type=fisherman-keyslots-only /dev/fake1p4
+cryptsetup open --type luks2 --key-file=- /dev/fake1p4 $MAPPER <stdin 21 bytes>
+udevadm settle
+$ROOT/medium-migrate-finish /dev/fake1
+mount -o rw,subvolid=5 /dev/mapper/$MAPPER $ROOT/run/fishermand/install-$N/mnt/root
+systemd-firstboot --root=$ROOT/run/fishermand/install-$N/mnt/root/ostree/deploy/default/deploy/abc.0 --force --locale=en_GB.UTF-8 --keymap=gb --timezone=Europe/London --hostname=ada-box
+systemd-tmpfiles --create /etc/tmpfiles.d/tunaos-home-ada.conf
+sync
+umount -R $ROOT/run/fishermand/install-$N/mnt/root
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
+crypt: cryptsetup luksUUID /dev/fake1p4
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
+crypt: systemd-cryptenroll --wipe-slot=0 --password /dev/fake1p4 <new secret 21 bytes> <unlock secret 64 bytes>
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4

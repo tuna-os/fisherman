@@ -81,6 +81,11 @@ type Reporter interface {
 	Warn(step, message string)
 	// Done finishes a step.
 	Done(step string)
+	// Commit marks the point after which the install can no longer be
+	// cancelled or undone. From then on Cancel is refused. It fails with
+	// context.Canceled when a cancel came first: the Executor then stops
+	// without that change.
+	Commit() error
 }
 
 // Installer changes the disk.
@@ -126,6 +131,9 @@ const (
 	// ReasonUnsupported: the config asks for something this executor does
 	// not do (an unencrypted root, a TPM that is not there).
 	ReasonUnsupported = "unsupported_config"
+	// ReasonMigrate: moving the running system to the disk did not start or
+	// did not end (io.tunaos.Install.Migrate, medium-migrate-finish).
+	ReasonMigrate = "migrate_failed"
 )
 
 // Next actions carried in the failed event. Stable.
@@ -135,6 +143,9 @@ const (
 	ActionReportBug         = "report_bug"
 	// ActionChangeSettings: go back and change the encryption or install mode.
 	ActionChangeSettings = "change_settings"
+	// ActionRestartMedium: this live session cannot install any more. Only a
+	// restart from the installer medium can start again.
+	ActionRestartMedium = "restart_medium"
 )
 
 // InstallError is a failed install: a reason and a next action for the user.
