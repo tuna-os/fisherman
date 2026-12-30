@@ -118,6 +118,10 @@ func checkCustomMountsPersistence(r *Recipe, device func(path string) string) []
 			continue
 		}
 		targets[target] = i
+		if r.VarDisk != nil && target == "/var" {
+			ps = append(ps, Problem{fmt.Sprintf("customMounts[%d].target", i), CodeCustomMountTargetDuplicate,
+				fmt.Sprintf("customMounts[%d]: target /var is already used by varDisk", i)})
+		}
 		if kind != MountData {
 			continue
 		}

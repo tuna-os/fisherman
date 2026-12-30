@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/tuna-os/fisherman/internal/disk"
 	"github.com/tuna-os/fisherman/internal/probe"
 	"github.com/tuna-os/fisherman/internal/recipe"
 	"github.com/tuna-os/fisherman/internal/runner"
@@ -102,7 +103,27 @@ func storeProblems(r *recipe.Recipe, soFar []recipe.Problem) []recipe.Problem {
 var (
 	hostTarget = func(path string) (probe.Target, error) { return newProber().Target(path) }
 	hostUEFI   = func() bool { return newProber().UEFI() }
+	// hostWholeDisks names the disks behind a partition.
+	hostWholeDisks = disk.WholeDisks
 )
+
+// mountBacking asks the host which disks are behind each customMounts
+// partition. An entry with no partition, or one that does not exist
+// (recipe.Problems reports it), has nothing to answer.
+func mountBacking(r *recipe.Recipe) []recipe.MountBacking {
+	var out []recipe.MountBacking
+	for i, cm := range r.CustomMounts {
+		if cm.Partition == "" {
+			continue
+		}
+		if _, err := os.Stat(cm.Partition); err != nil {
+			continue
+		}
+		disks, err := hostWholeDisks(cm.Partition)
+		out = append(out, recipe.MountBacking{Index: i, Disks: disks, Err: err})
+	}
+	return out
+}
 
 // targetFacts asks the host about one disk path. nil means "nothing to
 // judge": the path is empty or does not exist, which recipe.Problems reports.
@@ -139,14 +160,18 @@ func targetFacts(path string) *recipe.TargetFacts {
 // targetProblems applies the target-eligibility rules (recipe.CheckTarget)
 // with this machine's answers.
 func targetProblems(r *recipe.Recipe) []recipe.Problem {
-	var disk, varDisk *recipe.TargetFacts
+	var target, varDisk *recipe.TargetFacts
 	if !r.IsManualLayout() {
-		disk = targetFacts(r.Disk)
+		target = targetFacts(r.Disk)
 	}
 	if r.HasVarDisk() {
 		varDisk = targetFacts(r.VarDisk.Disk)
 	}
-	return r.CheckTarget(disk, varDisk, hostUEFI())
+	ps := r.CheckTarget(target, varDisk, hostUEFI())
+	if r.IsManualLayout() && varDisk != nil {
+		ps = append(ps, r.CheckVarDiskMounts(varDisk, mountBacking(r))...)
+	}
+	return ps
 }
 
 // resolveTargets replaces `disk` and `varDisk.disk` with their resolved
