@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -62,6 +64,9 @@ type Real struct {
 	// DiskExists tells whether a disk node still exists, to tell a lost
 	// device from a failed command. Nil stats the path.
 	DiskExists func(path string) bool
+	// Log is fishermand's journal, for what a failed host program printed
+	// that the user-facing message leaves out. Nil discards it.
+	Log *slog.Logger
 	// MigrateSocket, MigrateFinish and SeedDevPath are the parts of the
 	// medium's migrate contract (migrate.go): the Varlink socket, the script
 	// that makes the disk bootable, and the file that names the seed device.
@@ -78,6 +83,13 @@ func (r Real) cmd() Commander {
 		return r.Cmd
 	}
 	return SystemCommander()
+}
+
+func (r Real) logger() *slog.Logger {
+	if r.Log != nil {
+		return r.Log
+	}
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
 }
 
 func (r Real) sysRoot() string {

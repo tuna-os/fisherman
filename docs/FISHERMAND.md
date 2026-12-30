@@ -313,7 +313,7 @@ image (ESP, /boot, root).
 | Step | What it does |
 |---|---|
 | `validate_device` | The target is a whole, unmounted disk, not the medium, and large enough. |
-| `partition` | `systemd-repart` writes the GPT and copies each medium partition with `CopyBlocks=`. The root lands in LUKS2 (`key-file+tpm2` on PCR 7 for the TPM2 types, else `key-file`). The bytes move here, so this step takes most of the time. |
+| `partition` | `systemd-repart` writes the GPT and copies each medium partition with `CopyBlocks=`. The root lands in LUKS2 (`key-file+tpm2` on PCR 7 for the TPM2 types, else `key-file`). The bytes move here, so this step takes most of the time. Its progress follows the copy (10 to 95 %), from repart's stderr or its `sd_notify` messages, weighed by partition size. If repart fails, the end of its debug log goes to the journal, not to the `failed` event. |
 | `luks` | The user's passphrase replaces the install key's keyslot. |
 | `tpm2_enroll` | Checks that repart sealed the TPM2 token. |
 | `mount` | Opens the root, gives each copied filesystem a new UUID (vfat, ext4, btrfs, xfs), then mounts root, /boot and the ESP. A btrfs seed flag is cleared. |
@@ -375,7 +375,7 @@ The step ids and their order do not change. This is what each step does:
 | Step | What it does |
 |---|---|
 | `validate_device` | As for a copy. Also refuses what can fail only after the move: a user name that the live system has, and free space on a disk that already has an ESP, a `/boot` or a root partition. The medium comes from `/run/medium-seed-dev`, with the disk under a loop device. |
-| `partition` | `systemd-repart` makes the ESP, `/boot` and the LUKS2 root, with the same erase, free space and encryption rules. It copies nothing. The root has a new btrfs, because repart makes no LUKS2 volume without a file system. The move wipes it. |
+| `partition` | `systemd-repart` makes the ESP, `/boot` and the LUKS2 root, with the same erase, free space and encryption rules. It copies nothing. The root has a new btrfs, because repart makes no LUKS2 volume without a file system. The move wipes it. There is no copy progress. A failure is logged as for a copy. |
 | `luks`, `tpm2_enroll` | As for a copy. |
 | `mount` | Tests that the empty passphrase opens nothing, unlocks the root, and removes the install key for a TPM-only disk. No keyslot changes after this step. It mounts nothing. |
 | `install_os` | Calls `Run(target)` with `more`. Its steps and percentage move the bar. Then it runs `medium-migrate-finish DISK`. |
