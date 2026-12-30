@@ -86,6 +86,15 @@ func hasGIS(d string) bool {
 			return true
 		}
 	}
+	// A composefs state dir (<root>/state/deploy/<digest>) holds etc and var
+	// and no usr, so the tree cannot say. Its own /etc vendor file can: the
+	// image put it there for gnome-initial-setup, and a skip list is harmless
+	// without the program (grouper:tuna, Ubuntu apt cells, run 46226872513).
+	if _, err := os.Stat(filepath.Join(d, "usr")); err != nil {
+		if _, err := os.Stat(filepath.Join(d, gisEtcVendorConf)); err == nil {
+			return true
+		}
+	}
 	return false
 }
 

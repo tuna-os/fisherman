@@ -260,3 +260,101 @@ func TestCopyReplacesTheImagesOwnFiles(t *testing.T) {
 		t.Errorf("an explicit --locale lost the image's file: %v", seen)
 	}
 }
+
+// TestCarrySession: the account the installer creates gets the live
+// session's record in the stateroot's var, so GDM starts the image's desktop
+// (xfwl4) and not GNOME Shell (tunaOS run 46211400923, brussels:xfce).
+func TestCarrySession(t *testing.T) {
+	fx := newInstallFixture(t, false)
+	root := filepath.Join(fx.work, "install-1", "mnt", "root")
+	stateroot := filepath.Join(root, "ostree/deploy/default")
+	dep := filepath.Join(stateroot, "deploy/a.0")
+	writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+	writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+	run := func() error {
+		_, err := fx.real.configureTarget(context.Background(), root, []string{dep},
+			TargetConfig{User: &User{Username: "tester"}})
+		return err
+	}
+	rec := filepath.Join(stateroot, "var/lib/AccountsService/users/tester")
+	// no live record: nothing written
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(rec); err == nil {
+		t.Fatal("a record was written with nothing to carry")
+	}
+	writeFile(t, filepath.Join(fx.root, "var/lib/AccountsService/users/liveuser"), "[User]\nSession=xfwl4\nXSession=xfwl4\nSystemAccount=false\nIcon=x\n")
+	writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+	writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "[User]\nSession=xfwl4\nXSession=xfwl4\nSystemAccount=false\n" {
+		t.Errorf("record = %q", b)
+	}
+	if fi, _ := os.Stat(rec); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", fi.Mode().Perm())
+	}
+	// a live record without a session carries nothing
+	os.Remove(rec)
+	writeFile(t, filepath.Join(fx.root, "var/lib/AccountsService/users/liveuser"), "[User]\nIcon=x\n")
+	writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+	writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(rec); err == nil {
+		t.Error("a record without a session was carried")
+	}
+}
+
+// TestCarrySessionComposefs: a composefs deployment (<root>/state/deploy/<digest>,
+// Brussels) keeps /var in <root>/state/os/<name>/var, or links it from the
+// deployment. The record lands there (tunaOS run 46224785068).
+func TestCarrySessionComposefs(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		fx := newInstallFixture(t, false)
+		root := filepath.Join(fx.work, "install-1", "mnt", "root")
+		dep := filepath.Join(root, "state/deploy/abc123")
+		shared := filepath.Join(root, "state/os/default/var")
+		if err := os.MkdirAll(shared, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+		writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+		if linked {
+			if err := os.Symlink("../../os/default/var", filepath.Join(dep, "var")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFile(t, filepath.Join(fx.root, "var/lib/AccountsService/users/liveuser"), "[User]\nSession=xfwl4\n")
+		if _, err := fx.real.configureTarget(context.Background(), root, []string{dep},
+			TargetConfig{User: &User{Username: "tester"}}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(shared, "lib/AccountsService/users/tester"))
+		if err != nil || string(b) != "[User]\nSession=xfwl4\nXSession=xfwl4\nSystemAccount=false\n" {
+			t.Errorf("linked=%v: record = %q, %v", linked, b, err)
+		}
+	}
+}
+
+// TestGISHandoffComposefsStateDir: a composefs deployment dir has etc and no
+// usr; its /etc vendor file is the skip list to extend (run 46226872513).
+func TestGISHandoffComposefsStateDir(t *testing.T) {
+	fx, root, dep := gisFixture(t, map[string]string{"etc/locale.conf": "LANG=de_DE.UTF-8\n"})
+	os.RemoveAll(filepath.Join(dep, "usr"))
+	writeFile(t, filepath.Join(dep, gisEtcVendorConf), "[pages]\nskip=welcome;ubuntu_pro\n")
+	if _, err := fx.real.configureTarget(context.Background(), root, []string{dep}, TargetConfig{CopyLocale: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dep, gisEtcVendorConf))
+	if string(got) != "[pages]\nskip=welcome;ubuntu_pro;language\n" {
+		t.Errorf("vendor.conf =\n%s", got)
+	}
+}
