@@ -416,6 +416,7 @@ func newInstallFixture(t *testing.T, tpm bool) *installFixture {
 		MigrateSocket:   filepath.Join(root, "no-migrate-service"),
 		EFIVars:         filepath.Join(root, "efivars"),
 		DiskExists:      func(string) bool { return true },
+		Release:         func(string) error { return nil },
 		SetFATSerial: func(dev string, serial uint32) error {
 			fx.fatSet = append(fx.fatSet, dev)
 			return nil

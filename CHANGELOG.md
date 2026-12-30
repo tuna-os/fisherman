@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **fishermand releases a disk before it erases it.** With an old LVM group,
+  RAID array, swap area, open volume or mount on the disk, fishermand wiped
+  it and then failed with "Failed to reread partition table: Device or
+  resource busy". It now stops them first, and changes nothing when it
+  cannot.
+- **An install into free space works beside Windows and another Linux.**
+  `systemd-repart` took an existing ESP or root for the new one, so the
+  install failed, and an existing Linux root grew over the free space.
+- **A `Cancel` while the new volume opens no longer leaves it open.**
+- **The erase path of `fisherman` turns off swap on the disk.** It looked for
+  swap areas in `/proc/mounts`, which does not list them.
 - **The progress bar follows the disk copy.** It stayed at its first value
   while `systemd-repart` copied the medium. fishermand now reads the copy
   percentages from repart's stderr and from its `sd_notify` messages, and

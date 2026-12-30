@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/tuna-os/fisherman/internal/crypt"
+	diskpkg "github.com/tuna-os/fisherman/internal/disk"
 	"github.com/tuna-os/fisherman/internal/handoff"
 	"github.com/tuna-os/fisherman/internal/repart"
 )
@@ -64,6 +65,9 @@ type Real struct {
 	// DiskExists tells whether a disk node still exists, to tell a lost
 	// device from a failed command. Nil stats the path.
 	DiskExists func(path string) bool
+	// Release frees a disk that an erase is about to overwrite. Nil uses
+	// disk.Release.
+	Release func(path string) error
 	// Log is fishermand's journal, for what a failed host program printed
 	// that the user-facing message leaves out. Nil discards it.
 	Log *slog.Logger
@@ -118,6 +122,13 @@ func (r Real) enroller() *crypt.Enroller {
 		return r.Enroller
 	}
 	return crypt.SystemEnroller()
+}
+
+func (r Real) release(path string) error {
+	if r.Release != nil {
+		return r.Release(path)
+	}
+	return diskpkg.Release(path)
 }
 
 // hasTPM2 is the one TPM decision of the install: the same check the repart
