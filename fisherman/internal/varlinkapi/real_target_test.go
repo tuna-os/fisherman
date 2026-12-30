@@ -68,9 +68,7 @@ func TestConfigureTargetPassword(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dep, "etc"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dep, "etc/group"), []byte("sudo:x:27:\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeAccountFiles(t, dep, "sudo:x:27:\n")
 	fx.cmd.hook = func(_ context.Context, name string, _ []string, o CmdOpts) ([]byte, error, bool) {
 		if o.Stdin != nil {
 			t.Errorf("%s received stdin", name)
@@ -91,28 +89,23 @@ func TestConfigureTargetPassword(t *testing.T) {
 		t.Errorf("shadow mode = %v", fi.Mode().Perm())
 	}
 	got := fx.cmd.normalized()
-	if strings.Contains(got, "s3cret") || strings.Contains(got, "chpasswd") {
+	if strings.Contains(got, "s3cret") || strings.Contains(got, "chpasswd") || strings.Contains(got, "useradd") {
 		t.Errorf("commands:\n%s", got)
 	}
-	if strings.Contains(got, "--groups") {
-		t.Errorf("a non-admin got an admin group:\n%s", got)
+	if group := readFile(t, filepath.Join(dep, "etc/group")); !strings.Contains(group, "sudo:x:27:\n") {
+		t.Errorf("a non-admin got an admin group:\n%s", group)
 	}
 	admin = true
 	fx2 := newInstallFixture(t, false)
 	root2 := filepath.Join(fx2.work, "install-1", "mnt", "root")
 	dep2 := filepath.Join(root2, "ostree/deploy/default/deploy/a.0")
-	if err := os.MkdirAll(filepath.Join(dep2, "etc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dep2, "etc/group"), []byte("sudo:x:27:\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	writeAccountFiles(t, dep2, "sudo:x:27:\n")
 	if _, err := fx2.real.configureTarget(context.Background(), root2, []string{dep2},
 		TargetConfig{User: &User{Username: "eve", Admin: &admin}}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fx2.cmd.normalized(), "--groups sudo") {
-		t.Errorf("an admin on a sudo image: %s", fx2.cmd.normalized())
+	if group := readFile(t, filepath.Join(dep2, "etc/group")); !strings.Contains(group, "sudo:x:27:eve\n") {
+		t.Errorf("an admin on a sudo image:\n%s", group)
 	}
 }
 
@@ -125,14 +118,23 @@ func TestConfigureTargetPreHashedPassword(t *testing.T) {
 	fx := newInstallFixture(t, false)
 	root := filepath.Join(fx.work, "install-1", "mnt", "root")
 	dep := filepath.Join(root, "ostree/deploy/default/deploy/a.0")
-	if err := os.MkdirAll(filepath.Join(dep, "etc"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeAccountFiles(t, dep, "root:x:0:\n")
 	if _, err := fx.real.configureTarget(context.Background(), root, []string{dep},
 		TargetConfig{User: &User{Username: "bob", Password: ptr(Secret(setting))}}); err != nil {
 		t.Fatal(err)
 	}
 	if shadow := readFile(t, filepath.Join(dep, "etc/shadow")); !strings.Contains(shadow, "\nbob:"+setting+":") {
 		t.Errorf("shadow = %q, want bob's field to be the pre-hashed setting", shadow)
+	}
+}
+
+// writeAccountFiles writes the account files an image ships in its /etc.
+func writeAccountFiles(t *testing.T, dep, group string) {
+	t.Helper()
+	writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+	writeFile(t, filepath.Join(dep, "etc/group"), group)
+	writeFile(t, filepath.Join(dep, "etc/shadow"), "root:*:1:::::\n")
+	if err := os.Chmod(filepath.Join(dep, "etc/shadow"), 0o640); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **fishermand creates the account without `useradd`.** `useradd --root`
+  chroots into the deployment, and there shadow-utils 4.15 (EL10) fails with
+  "failure while writing changes to /etc/passwd". fishermand now writes the
+  account files itself.
+- **A copied locale, keymap or time zone replaces the image's own file.**
+  systemd 255 (Ubuntu, Debian) does not overwrite it on `--copy-*`, and the
+  configure step failed with "File exists".
 - **The probe names the live image on dmsquash-live media.** `live.live_image`
   fell back to `media-input.json` only on tacklebox media, so a frontend on
   any other live root without a booted bootc image got no image, matched no
