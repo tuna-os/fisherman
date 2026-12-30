@@ -1,12 +1,12 @@
 // Package handoff hands the installed system over: reboot into it, or stay
 // in the live session while the installed system takes over.
 //
-// Only reboot shells out today (systemctl reboot). migrate and soft_reboot
-// are declared but deferred: their mechanism (btrfs seed/migrate, EL10
-// soft-reboot) belongs to tunaOS#4908 and tunaOS#4909, which own what the
-// installed system must look like before anything restarts into it.
-// Calling systemctl soft-reboot now could restart into the wrong root, so
-// both fail with ErrDeferred until those issues land.
+// reboot shells out (systemctl reboot). migrate runs nothing: the install
+// itself moved the live root (io.tunaos.Install.Migrate, tunaOS#4908), so the
+// handoff only confirms it, and the caller says whether it happened.
+// soft_reboot is deferred: its mechanism belongs to tunaOS#4909, which owns
+// what the installed system must look like before anything restarts into it.
+// Calling systemctl soft-reboot now could restart into the wrong root.
 package handoff
 
 import (
@@ -26,9 +26,13 @@ const (
 	ModeReboot     = "reboot"
 )
 
-// ErrDeferred marks migrate and soft_reboot: the interface is frozen, the
-// mechanism lives in tunaOS#4908/#4909.
-var ErrDeferred = errors.New("handoff: migrate and soft_reboot need the btrfs/soft-reboot mechanism (tunaOS#4908, tunaOS#4909)")
+// ErrDeferred marks soft_reboot: the interface is frozen, the mechanism
+// lives in tunaOS#4909.
+var ErrDeferred = errors.New("handoff: soft_reboot needs the soft-reboot mechanism (tunaOS#4909)")
+
+// ErrNotMigrated refuses migrate after an install that copied the medium: the
+// session still runs from the medium.
+var ErrNotMigrated = errors.New("handoff: this install did not move the running system; restart into it")
 
 // Runner executes a helper. It must not log its arguments.
 type Runner interface {
@@ -45,8 +49,10 @@ func (f RunnerFunc) Run(ctx context.Context, name string, args ...string) error 
 
 // Facts is what the takeover decision reads.
 type Facts struct {
-	// RootFSType is the installed root filesystem: btrfs, xfs, ext4.
-	RootFSType string
+	// Migrates is true when the install moves, or moved, the running
+	// system: io.tunaos.Install.Migrate.Check says it can. A btrfs root
+	// alone never means that: it needs the seed and the sprout.
+	Migrates bool
 	// EL is true on RHEL-derivative (EL10) bases.
 	EL bool
 }
@@ -59,11 +65,11 @@ const (
 	ReasonDefault   = "default"
 )
 
-// Decide picks the takeover mode: btrfs roots migrate live, EL10 restarts
-// softly into the copied system, everything else reboots.
+// Decide picks the takeover mode: a btrfs seed medium migrates live, EL10
+// restarts softly into the copied system, everything else reboots.
 func Decide(f Facts) (mode, reason string) {
 	switch {
-	case f.RootFSType == "btrfs":
+	case f.Migrates:
 		return ModeMigrate, ReasonBtrfsSeed
 	case f.EL:
 		return ModeSoftReboot, ReasonEL10
@@ -73,15 +79,18 @@ func Decide(f Facts) (mode, reason string) {
 }
 
 // Handoff runs mode: reboot restarts into the installed system (the live
-// session ends, so it reports false), migrate keeps the live session while
-// the installed system takes over (true). Unknown modes fail; deferred
-// modes fail with ErrDeferred.
-func Handoff(ctx context.Context, run Runner, mode string) (sessionKeepsRunning bool, err error) {
+// session ends, so it reports false). migrate reports true when migrated says
+// that the install moved the running system, and fails with ErrNotMigrated
+// otherwise. Unknown modes fail; soft_reboot fails with ErrDeferred.
+func Handoff(ctx context.Context, run Runner, mode string, migrated bool) (sessionKeepsRunning bool, err error) {
 	switch mode {
 	case ModeReboot:
 		return false, run.Run(ctx, "systemctl", "reboot")
 	case ModeMigrate:
-		return true, ErrDeferred
+		if !migrated {
+			return false, ErrNotMigrated
+		}
+		return true, nil
 	case ModeSoftReboot:
 		return false, ErrDeferred
 	default:

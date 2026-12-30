@@ -47,6 +47,13 @@ const cleanupTimeout = 3 * time.Minute
 //	bootloader       the firmware boot entry (efibootmgr)
 //	finalize         unmount, close the LUKS volume, drop the temporary state
 //
+// When the live medium can move its running root (migrate.go), the same steps
+// do other work: partition copies nothing, mount only unlocks the root,
+// install_os is the move and medium-migrate-finish, configure works on the
+// running root, and finalize leaves the volume open. From the start of the
+// move a cancel is refused, a failure asks for a restart of the medium, and
+// cleanup never closes the volume.
+//
 // On a failure or a cancel the cleanup step unmounts and closes everything it
 // opened, on a context that survives the cancel, and the original error is
 // returned: an *InstallError, or ctx.Err() for a cancel. The disk is left as
@@ -60,15 +67,24 @@ func (r Real) Install(ctx context.Context, plan InstallPlan, rep Reporter) error
 	if err == nil {
 		return nil
 	}
+	if run.live {
+		// The root can be half on the target, or on a disk that does not
+		// boot. A cancel cannot be the cause: it was refused.
+		_ = r.setMigrateState(migrateFailed)
+	}
 	run.cleanup(rep)
-	if ctx.Err() != nil {
+	if !run.live && ctx.Err() != nil {
 		return ctx.Err()
 	}
 	var ie *InstallError
-	if errors.As(err, &ie) {
-		return ie
+	if !errors.As(err, &ie) {
+		ie = &InstallError{Step: run.step, Reason: ReasonInternal, Message: err.Error(), NextAction: ActionReportBug}
 	}
-	return &InstallError{Step: run.step, Reason: ReasonInternal, Message: err.Error(), NextAction: ActionReportBug}
+	if run.live {
+		ie.NextAction = ActionRestartMedium
+		ie.Message += ". Restart from the installer medium and install again; the medium is unchanged"
+	}
+	return ie
 }
 
 // installRun is the state of one Install.
@@ -106,6 +122,9 @@ type installRun struct {
 	report      postfix.Report
 	finalized   bool
 	uuidMap     map[string]string // old filesystem UUID to new
+
+	medium *seedMedium // set: this install moves the running system
+	live   bool        // the move began: the volume belongs to the session
 }
 
 func (c *installRun) cmd() Commander { return c.r.cmd() }
@@ -154,6 +173,16 @@ func (c *installRun) stepFail(err error, reason, action, what string) error {
 }
 
 func (c *installRun) execute(ctx context.Context) error {
+	// either picks the step of a copy or of a migration when it runs:
+	// validate_device decides which one this install is.
+	either := func(copied, migrated func(context.Context) error) func(context.Context) error {
+		return func(ctx context.Context) error {
+			if c.medium != nil {
+				return migrated(ctx)
+			}
+			return copied(ctx)
+		}
+	}
 	steps := []struct {
 		id string
 		fn func(context.Context) error
@@ -162,12 +191,12 @@ func (c *installRun) execute(ctx context.Context) error {
 		{StepPartition, c.partition},
 		{StepLUKS, c.enrollLUKS},
 		{StepTPM2Enroll, c.verifyTPM2},
-		{StepMount, c.mountTarget},
-		{StepInstallOS, c.checkCopy},
-		{StepConfigure, c.configure},
-		{StepPostFixups, c.postFixups},
-		{StepBootloader, c.bootloader},
-		{StepFinalize, c.finalize},
+		{StepMount, either(c.mountTarget, c.openForMigrate)},
+		{StepInstallOS, either(c.checkCopy, c.migrateRoot)},
+		{StepConfigure, either(c.configure, c.configureLive)},
+		{StepPostFixups, either(c.postFixups, c.liveFixups)},
+		{StepBootloader, either(c.bootloader, c.liveBootloader)},
+		{StepFinalize, either(c.finalize, c.finalizeLive)},
 	}
 	planned := map[string]bool{}
 	for _, s := range PlannedSteps(c.plan) {
@@ -176,6 +205,9 @@ func (c *installRun) execute(ctx context.Context) error {
 	for _, s := range steps {
 		if !planned[s.id] {
 			continue
+		}
+		if c.live {
+			ctx = context.WithoutCancel(ctx)
 		}
 		if err := ctx.Err(); err != nil {
 			return err
@@ -221,6 +253,10 @@ func (c *installRun) validateDevice(ctx context.Context) error {
 		return c.fail(ReasonUnsupported, ActionChangeSettings, "a passphrase is required for tpm2_luks_passphrase")
 	}
 
+	if err := c.planMigrate(ctx); err != nil {
+		return err
+	}
+
 	target := c.plan.Disk.Path
 	if target == "" {
 		return c.fail(ReasonDeviceLost, ActionChooseAnotherDisk, "no target disk")
@@ -234,33 +270,48 @@ func (c *installRun) validateDevice(ctx context.Context) error {
 	}
 	c.plan.Disk.Path = tv.Device
 
-	mdisk, mroot, err := c.r.mediumRoot(ctx)
-	if err != nil {
-		return c.fail(ReasonInternal, ActionReportBug, "the live medium cannot be identified: %v", err)
-	}
-	if sameDevice(mdisk, tv.Device) {
-		return c.fail(ReasonInternal, ActionChooseAnotherDisk, "%s is the live medium", target)
-	}
-	c.mediumDisk, c.mediumRoot = mdisk, mroot
-	sfdisk := c.r.Sfdisk
-	if sfdisk == nil {
-		sfdisk = func(ctx context.Context, disk string) ([]byte, error) {
-			return c.cmd().Run(ctx, "sfdisk", []string{"--json", disk}, CmdOpts{})
+	if m := c.medium; m != nil {
+		if m.under[tv.Device] || sameDevice(m.disk, tv.Device) {
+			return c.fail(ReasonInternal, ActionChooseAnotherDisk, "%s is the live medium", target)
 		}
-	}
-	raw, err := sfdisk(ctx, mdisk)
-	if err != nil {
-		return c.fail(ReasonInternal, ActionReportBug, "reading the medium partition table: %v", err)
-	}
-	if c.table, err = repart.ParseSfdisk(raw, mdisk); err != nil {
-		return c.fail(ReasonInternal, ActionReportBug, "%v", err)
-	}
-	if c.defs, err = repart.Generate(c.table, mroot, c.tpm2); err != nil {
-		return c.fail(ReasonInternal, ActionReportBug, "%v", err)
+		c.mediumDisk, c.mediumRoot, c.table = m.disk, m.root, m.table
+		var rootSize int64
+		for _, p := range c.table.Partitions {
+			if p.Node == c.mediumRoot {
+				rootSize = p.SizeBytes
+			}
+		}
+		// 16 MiB: the LUKS2 header.
+		if c.defs, err = repart.GenerateMigrate(c.table, c.mediumRoot, c.tpm2, rootSize+sproutRoom+16<<20); err != nil {
+			return c.fail(ReasonInternal, ActionReportBug, "%v", err)
+		}
+		if !c.plan.Erase {
+			if err := c.refuseSharedTypes(ctx, tv.Device); err != nil {
+				return err
+			}
+		}
+	} else {
+		mdisk, mroot, err := c.r.mediumRoot(ctx)
+		if err != nil {
+			return c.fail(ReasonInternal, ActionReportBug, "the live medium cannot be identified: %v", err)
+		}
+		if sameDevice(mdisk, tv.Device) {
+			return c.fail(ReasonInternal, ActionChooseAnotherDisk, "%s is the live medium", target)
+		}
+		c.mediumDisk, c.mediumRoot = mdisk, mroot
+		if c.table, err = c.r.partitionTable(ctx, mdisk); err != nil {
+			return c.fail(ReasonInternal, ActionReportBug, "reading the medium partition table: %v", err)
+		}
+		if c.defs, err = repart.Generate(c.table, mroot, c.tpm2); err != nil {
+			return c.fail(ReasonInternal, ActionReportBug, "%v", err)
+		}
 	}
 
 	// The medium's partitions, plus room for the LUKS2 header and the GPT.
 	var need int64 = 64 << 20
+	if c.medium != nil {
+		need += sproutRoom
+	}
 	for _, p := range c.table.Partitions {
 		if !strings.EqualFold(p.Type, repart.BIOSType) {
 			need += p.SizeBytes
@@ -350,7 +401,11 @@ func (c *installRun) partition(ctx context.Context) error {
 		args = append(args, "--tpm2-device=auto")
 	}
 	args = append(args, disk)
-	c.rep.Progress(StepPartition, 10, "Copying the installer image")
+	if c.medium != nil {
+		c.rep.Progress(StepPartition, 10, "Creating the partitions")
+	} else {
+		c.rep.Progress(StepPartition, 10, "Copying the installer image")
+	}
 	out, err := c.runCmd(ctx, CmdOpts{}, "systemd-repart", args...)
 	if err != nil {
 		return c.stepFail(err, ReasonRepartError, ActionRetry, "systemd-repart failed")
@@ -503,7 +558,8 @@ func (c *installRun) verifyTPM2(ctx context.Context) error {
 
 // ---- mount ---------------------------------------------------------------
 
-func (c *installRun) mountTarget(ctx context.Context) error {
+// unlockRoot opens the new LUKS volume.
+func (c *installRun) unlockRoot(ctx context.Context) error {
 	var id [4]byte
 	_, _ = rand.Read(id[:])
 	c.mapper = "fishermand-" + hex.EncodeToString(id[:])
@@ -519,6 +575,13 @@ func (c *installRun) mountTarget(ctx context.Context) error {
 	c.mapperOpen = true
 	c.rootDev = "/dev/mapper/" + c.mapper
 	c.rep.Progress(StepMount, 20, "")
+	return nil
+}
+
+func (c *installRun) mountTarget(ctx context.Context) error {
+	if err := c.unlockRoot(ctx); err != nil {
+		return err
+	}
 
 	// New identities, while the filesystems are not mounted.
 	devs := []string{c.esp}
@@ -679,21 +742,28 @@ func (r Real) setFATSerial(dev string, serial uint32) error {
 // machine-id that is still pristine (every copy of a baked-in id would
 // share it).
 func (c *installRun) checkCopy(ctx context.Context) error {
-	deps, err := postfix.FindDeployments(c.mnt("root"))
-	if err != nil {
-		return c.fail(ReasonInternal, ActionReportBug, "%v", err)
+	if err := c.findDeployments(); err != nil {
+		return err
 	}
-	for _, d := range deps {
+	for _, d := range c.deployments {
 		if err := postfix.CheckMachineID(d); err != nil {
 			return c.fail(ReasonInternal, ActionReportBug, "%v", err)
 		}
 	}
-	c.deployments = deps
 	c.rep.Progress(StepInstallOS, 50, "")
 	if _, err := c.runCmd(ctx, CmdOpts{}, "sync"); err != nil {
 		return c.stepFail(err, ReasonInternal, ActionRetry, "syncing the copy")
 	}
 	c.rep.Progress(StepInstallOS, 100, "")
+	return nil
+}
+
+func (c *installRun) findDeployments() error {
+	deps, err := postfix.FindDeployments(c.mnt("root"))
+	if err != nil {
+		return c.fail(ReasonInternal, ActionReportBug, "%v", err)
+	}
+	c.deployments = deps
 	return nil
 }
 
@@ -829,17 +899,37 @@ func (c *installRun) finalize(ctx context.Context) error {
 		return c.stepFail(err, ReasonInternal, ActionRetry, "unmounting the target")
 	}
 	c.rep.Progress(StepFinalize, 60, "")
-	if c.wipeEmpty && c.haveEmpty {
-		// TPM only: nothing but the TPM unlocks the disk now.
-		if err := c.r.enroller().WipeSlots(ctx, c.rootPart, crypt.Unlock{Secret: c.tkey}, c.emptySlot); err != nil {
-			return c.stepFail(err, ReasonLUKSError, ActionRetry, "removing the install key")
-		}
-		c.haveEmpty = false
-		c.dropTransientKey()
-		c.rep.Warn(StepFinalize, "only the TPM unlocks this disk: add a recovery key before changing firmware settings")
+	if err := c.wipeInstallKey(ctx, StepFinalize); err != nil {
+		return err
 	}
-	// Fail safe: an empty passphrase must never open the installed disk.
-	// When cryptsetup cannot tell, the install fails with its exit status.
+	if err := c.refuseEmptyPassphrase(ctx); err != nil {
+		return err
+	}
+	c.finalized = true
+	c.removeWork()
+	c.rep.Progress(StepFinalize, 100, "")
+	return nil
+}
+
+// wipeInstallKey removes the install key's slot when the TPM alone unlocks the
+// disk.
+func (c *installRun) wipeInstallKey(ctx context.Context, step string) error {
+	if !c.wipeEmpty || !c.haveEmpty {
+		return nil
+	}
+	if err := c.r.enroller().WipeSlots(ctx, c.rootPart, crypt.Unlock{Secret: c.tkey}, c.emptySlot); err != nil {
+		return c.stepFail(err, ReasonLUKSError, ActionRetry, "removing the install key")
+	}
+	c.haveEmpty = false
+	c.dropTransientKey()
+	c.rep.Warn(step, "only the TPM unlocks this disk: add a recovery key before changing firmware settings")
+	return nil
+}
+
+// refuseEmptyPassphrase fails safe: an empty passphrase must never open the
+// installed disk. When cryptsetup cannot tell, the install fails with its exit
+// status.
+func (c *installRun) refuseEmptyPassphrase(ctx context.Context) error {
 	opens, err := c.r.opensWith(ctx, c.rootPart, nil)
 	if err != nil {
 		return c.stepFail(err, ReasonLUKSError, ActionRetry, "testing the installed disk for an empty passphrase")
@@ -847,9 +937,6 @@ func (c *installRun) finalize(ctx context.Context) error {
 	if opens {
 		return c.fail(ReasonLUKSError, ActionRetry, "the installed disk opens with an empty passphrase")
 	}
-	c.finalized = true
-	_ = os.RemoveAll(c.work)
-	c.rep.Progress(StepFinalize, 100, "")
 	return nil
 }
 
@@ -900,8 +987,8 @@ func (c *installRun) cleanup(rep Reporter) {
 			}
 		}
 	}
-	if c.work != "" && !c.mapperOpen {
-		_ = os.RemoveAll(c.work)
+	if !c.mapperOpen {
+		c.removeWork()
 	}
 	// A failed install leaves nothing to unlock later.
 	c.dropTransientKey()

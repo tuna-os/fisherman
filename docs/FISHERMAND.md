@@ -1,8 +1,9 @@
 # `fishermand`: the installer daemon
 
 `fishermand` is a Varlink service for installer frontends (tuna-os/fisherman#512,
-tunaOS#4905, ADR 0018). The real executor changes disks: it mirrors the
-installer medium onto the target disk, configures it, and reboots into it.
+tunaOS#4905, ADR 0018). The real executor changes disks. On a btrfs seed
+medium it moves the running system to the target disk, and the session goes
+on. On any other medium it copies the medium to the target disk and reboots.
 `--mock` serves scripted data and touches nothing.
 
 The `fisherman` CLI and the recipe pipeline do not change. wootc still uses
@@ -25,7 +26,8 @@ fishermand --dry-run [--medium-disk DEV --root-node PART]
 | Real executor: repart definitions (`internal/repart`), `--dry-run` | works, read-only |
 | Real executor: post-install fixups (`internal/postfix`) | works on a target root directory |
 | Real executor: `Requirements`, `Probe`, `Install`, `ConfigureTarget` application, `Shutdown` (PowerOff, Reboot, Halt) | works; see "The real executor" |
-| Real executor: btrfs migrate, soft-reboot, kexec | **deferred** (`ErrDeferred`, tunaOS#4908, #4909) |
+| Real executor: btrfs migrate (tunaOS#4908) | implemented, tested with fakes only; **no VM run yet**. See "Migrate the running system" |
+| Real executor: soft-reboot, kexec | **deferred** (`ErrDeferred`, tunaOS#4909) |
 | polkit, peer credentials, socket activation | works in real mode (mock mode asks nothing) |
 
 ## Sockets
@@ -76,7 +78,7 @@ are never null.
 | `ConfigureTarget(user?, hostname?, locale?, keymap?, timeZone?, autologin?, privacy?, accessibility?)` | Stores the choices. They reach the target in the `configure` step. Returns problems as data. Send `privacy` and `accessibility` only when the user changed them. |
 | `Install(config, confirmed)` | Needs `more`. Streams events. Refused unless `confirmed` is true. |
 | `Handoff(mode?)` | The daemon decides when `mode` is absent. Only after a completed install. |
-| `Cancel()` | Stops a running install and waits for cleanup. Safe to call when idle. |
+| `Cancel()` | Stops a running install and waits for cleanup. Safe to call when idle. Fails with `NotCancellable` while the running system moves to the disk. |
 
 Validation reuses the rules of `fisherman validate` (`internal/recipe`).
 The codes are the same: `hostname_invalid_char`, `username_reserved`, and so
@@ -110,7 +112,7 @@ The daemon enforces this state machine:
    `Install` fails with `AlreadyInstalled`.
 
 Errors: `NotConfirmed`, `InvalidConfig(errors)`, `InstallInProgress`,
-`AlreadyInstalled`, `NotInstalled`, `NoSuchDisk`.
+`AlreadyInstalled`, `NotInstalled`, `NotCancellable`, `NoSuchDisk`.
 
 ### Install events
 
@@ -147,8 +149,10 @@ recipe pipeline already uses keep the same meaning (`partition`, `luks`,
 | `cleanup` | only after a failure or a cancel. It has no index. |
 
 Failure `reason` values: `device_lost`, `repart_failed`, `luks_failed`,
-`internal_error`. `nextAction` values: `choose_another_disk`, `retry`,
-`report_bug`.
+`internal_error`, `migrate_failed`. `nextAction` values:
+`choose_another_disk`, `retry`, `report_bug`, `restart_medium`. After
+`restart_medium` this live session cannot install any more: offer a restart,
+not a retry.
 
 When polkit denies a call, the call fails with the standard
 `org.varlink.service.PermissionDenied` error. That error lives outside any
@@ -224,6 +228,7 @@ with commas, for example `no-tpm,existing-data`. `fishermand
 | `inhibitor` | `Shutdown` is blocked unless `skipInhibitors` is true. |
 | `device-lost` | The disk disappears during `install_os`. `reason` is `device_lost`. |
 | `repart-error` | systemd-repart fails during `partition`. `reason` is `repart_failed`. |
+| `migrate-error` | The takeover decision is `migrate`, and the move fails during `install_os`. `reason` is `migrate_failed`, `nextAction` is `restart_medium`. |
 | `cancel` | The install waits at 50% of `install_os` until `Cancel`. |
 | `no-disks` | No disk at all. `ListCandidateDevices` answers `NoCandidateDevices`. |
 | `low-cpu` | The CPU gate blocks. |
@@ -286,11 +291,13 @@ Probe finds RST three ways. One: a RAID-mode SATA controller (PCI class
 domain. Three: Intel RAID metadata on a disk. Affected disks are not
 eligible (`intel_rst`).
 
-`handoff` is `reboot` everywhere. The decision for `migrate` and
-`soft_reboot` waits for tunaOS#4908 and #4909.
+`handoff` is `migrate` when the install will move the running system (see
+"Migrate the running system"), else `reboot`. After an install it says what
+the install did. `soft_reboot` waits for tunaOS#4909.
 The wire has no offline-media field: the medium is the install source.
 
-`Install` follows this model. The medium is a GPT image (ESP, /boot, root).
+`Install` follows this model when it copies the medium. The medium is a GPT
+image (ESP, /boot, root).
 
 | Step | What it does |
 |---|---|
@@ -332,6 +339,79 @@ Rules and limits:
 - The step weights did not change, so the bar sits low during `partition`.
 - `Shutdown` refuses `KExec` and `SoftReboot`.
 
+## Migrate the running system
+
+The person writes the medium with `dd`. Its root is a read-only btrfs seed
+with a zram sprout, and the install moves that live root to the target disk.
+No restart is necessary. The mechanism belongs to tunaOS
+(`installer-medium/docs/btrfs-seed-migrate-hook.md`); fishermand calls it.
+
+`Probe` and `Install` make the same decision. An install migrates only when
+all of these are true. Otherwise it copies the medium, as above:
+
+- `Check()` on `/run/tunaos/io.tunaos.Install.Migrate` replies
+  `supported: true`. fishermand never decides from btrfs alone.
+- `/usr/libexec/medium-migrate-finish` exists.
+- The medium has one ESP and one `/boot`. The finish script refuses each
+  other layout, but only after the move.
+
+When the service is there but `Check()` fails, the install warns and copies
+the medium. `Probe` then says `reboot` for the rest of this boot, unless a
+later install migrates.
+
+The step ids and their order do not change. This is what each step does:
+
+| Step | What it does |
+|---|---|
+| `validate_device` | As for a copy. Also refuses what can fail only after the move: a user name that the live system has, and free space on a disk that already has an ESP, a `/boot` or a root partition. The medium comes from `/run/medium-seed-dev`, with the disk under a loop device. |
+| `partition` | `systemd-repart` makes the ESP, `/boot` and the LUKS2 root, with the same erase, free space and encryption rules. It copies nothing. The root has a new btrfs, because repart makes no LUKS2 volume without a file system. The move wipes it. |
+| `luks`, `tpm2_enroll` | As for a copy. |
+| `mount` | Tests that the empty passphrase opens nothing, unlocks the root, and removes the install key for a TPM-only disk. No keyslot changes after this step. It mounts nothing. |
+| `install_os` | Calls `Run(target)` with `more`. Its steps and percentage move the bar. Then it runs `medium-migrate-finish DISK`. |
+| `configure` | Mounts the moved root a second time, at its top level, and applies `ConfigureTarget` to the deployment. Its `/etc` is the `/etc` of the session. Then makes the home directory of the new account. |
+| `post_fixups` | Removes the medium's system extension. Warns that the live account stays. |
+| `bootloader` | Nothing: `medium-migrate-finish` did it. |
+| `finalize` | Unmounts the second mount. The LUKS volume stays open, because the session runs on it. |
+
+These parts of a copy never run on a migrated root: new file system UUIDs,
+the rewrite of the boot entries, `crypttab`, the resize, the machine-id check
+(the live system has its own id), and the close of the LUKS volume.
+
+Cancel and failures:
+
+- Before `Run`, a cancel or a failure cleans up as for a copy, and a retry
+  works. This is also true when `Run` replies `InvalidTarget`, `NotSupported`
+  or `PermissionDenied`: they change nothing.
+- From the call of `Run` on, `Cancel` fails at once with `NotCancellable` and
+  the install goes on. The service cannot stop or undo a migration.
+- Each failure after that has `nextAction` `restart_medium`, also when the
+  connection to the service ends. Cleanup unmounts only the second mount. It
+  never closes the volume and never deletes below a mount point.
+- `/run/fishermand/migrate-state` keeps the result for this boot. Each later
+  `Install` is refused with `restart_medium` before a disk is written, also
+  after a restart of the daemon.
+
+`Handoff` with `migrate` succeeds only after such an install.
+`sessionKeepsRunning` is then true. After a copy it fails.
+
+Limits:
+
+- **The live account, its automatic login, its sudo rule with no password and
+  the other live settings stay on the installed disk.** The session runs as
+  that account, so fishermand cannot remove it here. The install warns.
+  Automatic login changes only when `ConfigureTarget` asks for it. Do not offer
+  this path to users before tunaOS removes the account (tunaOS#4908).
+- The new account gets the next free UID after the live account.
+- The host name reaches `/etc/hostname`; the running session keeps its name
+  until the next start.
+- No `crypttab` and no `rd.luks.options` are written. The TPM unlock uses the
+  LUKS2 token, as in the tunaOS VM runs, and `discard` is not set.
+- The medium must be out before the first restart: the ESP and `/boot` of both
+  disks have the same UUIDs.
+- `io.systemd.SysInstall` has no phase for the move. gnome-setup shows
+  `install_kernel` with no percentage for that time.
+- `fishermand --dry-run` prints the definitions of a copy only.
+
 ## Integration test
 
 ```bash
@@ -354,6 +434,16 @@ go test ./internal/varlinkapi -update   # rewrite the golden files
 The golden files are in `fisherman/internal/varlinkapi/testdata/golden/`.
 They pin the bytes of the mock replies. The strict decoders in
 `compat_test.go` copy the gnome-setup Rust types and reject unknown fields.
+
+## Changelog (migrate slice)
+
+All changes on the wire are additions. Step ids stay frozen.
+
+- `Probe` can report `handoff.mode` `migrate`, and `Handoff` can succeed with
+  it.
+- New failure reason `migrate_failed`, next action `restart_medium`, and
+  `Cancel` error `NotCancellable`.
+- New mock scenario `migrate-error`.
 
 ## Changelog (supervisor rulings slice)
 

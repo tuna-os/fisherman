@@ -164,6 +164,8 @@ method Handoff(mode: ?(migrate, soft_reboot, reboot)) -> (
 
 # Cancel a running install and clean up. Idempotent: wasInstalling is false
 # when nothing was running.
+# NotCancellable means that the install moves the running system to the disk
+# and must end first; it goes on.
 method Cancel() -> (wasInstalling: bool)
 
 error NotConfirmed()
@@ -171,4 +173,5 @@ error InvalidConfig(errors: []ValidationError)
 error InstallInProgress()
 error AlreadyInstalled()
 error NotInstalled()
+error NotCancellable()
 error NoSuchDisk(path: string)

@@ -68,19 +68,19 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 	switch {
 	case t.Locale != "":
 		args = append(args, "--locale="+t.Locale)
-	case t.CopyLocale:
+	case t.CopyLocale && !r.isLiveFile(d, "etc/locale.conf"):
 		args = append(args, "--copy-locale")
 	}
 	switch {
 	case t.Keymap != "":
 		args = append(args, "--keymap="+t.Keymap)
-	case t.CopyKeymap:
+	case t.CopyKeymap && !r.isLiveFile(d, "etc/vconsole.conf"):
 		args = append(args, "--copy-keymap")
 	}
 	switch {
 	case t.TimeZone != "":
 		args = append(args, "--timezone="+t.TimeZone)
-	case t.CopyTimezone:
+	case t.CopyTimezone && !r.isLiveFile(d, "etc/localtime"):
 		args = append(args, "--copy-timezone")
 	}
 	if t.Hostname != "" {
@@ -90,11 +90,11 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 		if _, err := c.Run(ctx, "systemd-firstboot", args, CmdOpts{}); err != nil {
 			return warns, err
 		}
-		// Only after the copy succeeded: a carried language and keyboard
-		// are not asked again on the first boot.
-		if _, err := r.gisHandoff(d, t); err != nil {
-			warns = append(warns, "gnome-initial-setup still asks for language and keyboard: "+err.Error())
-		}
+	}
+	// Only after the copy succeeded: a carried language and keyboard are not
+	// asked again on the first boot. Without a copy it does nothing.
+	if _, err := r.gisHandoff(d, t); err != nil {
+		warns = append(warns, "gnome-initial-setup still asks for language and keyboard: "+err.Error())
 	}
 
 	if u := t.User; u != nil && u.Username != "" {
@@ -121,6 +121,18 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 		}
 	}
 	return warns, nil
+}
+
+// isLiveFile reports whether rel of the deployment is the file of the running
+// system itself: after a migration both are one /etc. The setting is then in
+// place, and systemd-firstboot must not copy a file over itself.
+func (r Real) isLiveFile(d, rel string) bool {
+	live, err := os.Lstat(filepath.Join("/", r.Root, rel))
+	if err != nil {
+		return false
+	}
+	target, err := os.Lstat(filepath.Join(d, rel))
+	return err == nil && os.SameFile(live, target)
 }
 
 // createUser adds the account to the deployment's /etc. The home directory

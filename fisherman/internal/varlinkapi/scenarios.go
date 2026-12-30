@@ -59,6 +59,9 @@ var scenarioDefs = map[string]struct {
 	"repart-error": {"systemd-repart fails during partition", func(s *Scenario) {
 		s.FailStep, s.FailReason = StepPartition, ReasonRepartError
 	}},
+	"migrate-error": {"the move of the running system fails during install_os", func(s *Scenario) {
+		s.HandoffMode, s.FailStep, s.FailReason = handoff.ModeMigrate, StepInstallOS, ReasonMigrate
+	}},
 	"cancel": {"the install waits during install_os until Cancel is called", func(s *Scenario) {
 		s.HoldStep = StepInstallOS
 	}},

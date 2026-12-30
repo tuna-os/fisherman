@@ -100,7 +100,7 @@ func (f *fakeHandoffRunner) Run(_ context.Context, name string, args ...string) 
 
 func TestRealHandoff(t *testing.T) {
 	f := &fakeHandoffRunner{}
-	r := Real{HandoffRunner: f}
+	r := Real{HandoffRunner: f, WorkDir: t.TempDir()}
 	keeps, err := r.Handoff(context.Background(), handoff.ModeReboot)
 	if err != nil || keeps {
 		t.Errorf("reboot: keeps=%v err=%v", keeps, err)
@@ -108,14 +108,14 @@ func TestRealHandoff(t *testing.T) {
 	if len(f.calls) != 1 {
 		t.Errorf("calls = %v", f.calls)
 	}
-	if _, err := r.Handoff(context.Background(), handoff.ModeMigrate); !errors.Is(err, handoff.ErrDeferred) {
+	if _, err := r.Handoff(context.Background(), handoff.ModeMigrate); !errors.Is(err, handoff.ErrNotMigrated) {
 		t.Errorf("migrate: err = %v", err)
 	}
 }
 
 func TestRealDecideHandoff(t *testing.T) {
-	// The fact-gathering Probe slice is not landed: zero facts reboot.
-	d, err := Real{}.DecideHandoff(context.Background())
+	// No migrate service: the install copies the medium and restarts.
+	d, err := Real{WorkDir: t.TempDir(), MigrateFinish: "/nonexistent"}.DecideHandoff(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
