@@ -139,6 +139,38 @@ func generate(t Table, rootNode string, tpm2 bool, migrateRoot *int64) ([]Defini
 	return out, nil
 }
 
+// Keep returns one definition for each partition of target that has the same
+// type as a partition in defs. An install into free space needs them:
+// systemd-repart gives each existing partition to the first definition of its
+// type, and creates a partition only for a definition that got none. Without
+// them a Windows ESP takes the place of the new ESP, and an older Linux root
+// takes the place of the new root and grows over the free space.
+//
+// The file names sort before the NN-copy.conf files, so these definitions
+// take the existing partitions first. Weight=0 keeps each one at its size.
+func Keep(target Table, defs []Definition) []Definition {
+	wanted := map[string]bool{}
+	for _, d := range defs {
+		for _, line := range strings.Split(d.Text, "\n") {
+			if v, ok := strings.CutPrefix(line, "Type="); ok {
+				wanted[strings.ToLower(v)] = true
+			}
+		}
+	}
+	var out []Definition
+	for _, p := range target.Partitions {
+		typ := strings.ToLower(p.Type)
+		if !wanted[typ] {
+			continue
+		}
+		out = append(out, Definition{
+			FileName: fmt.Sprintf("00-keep-%03d.conf", p.Index),
+			Text:     "[Partition]\nType=" + typ + "\nWeight=0\nSizeMinBytes=4096\n",
+		})
+	}
+	return out
+}
+
 // Write stores definitions in dir, creating it. It writes nothing else.
 func Write(dir string, defs []Definition) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {

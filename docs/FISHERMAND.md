@@ -209,6 +209,15 @@ server).
   `/var/lib/AccountsService/users/liveuser` and writes them to the record of
   the new account in the target's `/var`. Without such a record it writes
   nothing.
+- Before an erase writes anything, fishermand releases the disk: it unmounts,
+  turns swap off and stops LVM, device-mapper and RAID devices on it. When
+  something still holds the disk, or a volume group or array also uses
+  another disk, the install fails and the disk is unchanged.
+- An install into free space gives each existing partition whose type the
+  medium also has a definition of its own. `systemd-repart` then keeps that
+  partition as it is and creates a new one, also beside a Windows ESP or
+  another Linux root. A cancelled or failed install keeps the partitions that
+  it already made.
 - `Run` errors: `ConflictingDiskLabelPresent`, `InsufficientFreeSpace` and
   `DiskTooSmall` when `erase` is false or the disk is too small. A failed
   install returns `io.systemd.System` with an errno (`ENODEV` for a lost

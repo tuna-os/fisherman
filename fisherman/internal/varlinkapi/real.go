@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tuna-os/fisherman/internal/crypt"
+	diskpkg "github.com/tuna-os/fisherman/internal/disk"
 	"github.com/tuna-os/fisherman/internal/handoff"
 	"github.com/tuna-os/fisherman/internal/repart"
 )
@@ -62,6 +63,9 @@ type Real struct {
 	// DiskExists tells whether a disk node still exists, to tell a lost
 	// device from a failed command. Nil stats the path.
 	DiskExists func(path string) bool
+	// Release frees a disk that an erase is about to overwrite. Nil uses
+	// disk.Release.
+	Release func(path string) error
 	// MigrateSocket, MigrateFinish and SeedDevPath are the parts of the
 	// medium's migrate contract (migrate.go): the Varlink socket, the script
 	// that makes the disk bootable, and the file that names the seed device.
@@ -106,6 +110,13 @@ func (r Real) enroller() *crypt.Enroller {
 		return r.Enroller
 	}
 	return crypt.SystemEnroller()
+}
+
+func (r Real) release(path string) error {
+	if r.Release != nil {
+		return r.Release(path)
+	}
+	return diskpkg.Release(path)
 }
 
 // hasTPM2 is the one TPM decision of the install: the same check the repart

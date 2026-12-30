@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -19,6 +20,9 @@ import (
 
 // procMountsPath is the path to the mounts file. Overridden in tests.
 var procMountsPath = "/proc/mounts"
+
+// procSwapsPath lists the active swap areas. /proc/mounts does not.
+var procSwapsPath = "/proc/swaps"
 
 // GPTPartTypeLinuxRootX86_64 and GPTPartTypeLinuxRootAArch64 are the
 // Discoverable Partitions Specification root types. systemd-gpt-auto-generator
@@ -38,6 +42,9 @@ func LinuxRootPartType() string {
 
 // GetProcMountsPath returns the current mounts file path. For testing only.
 func GetProcMountsPath() string { return procMountsPath }
+
+// SetProcSwapsPath overrides the swaps file, for tests.
+func SetProcSwapsPath(p string) { procSwapsPath = p }
 
 // SetProcMountsPath overrides the mounts file path. For testing only.
 func SetProcMountsPath(p string) { procMountsPath = p }
@@ -609,6 +616,22 @@ func (b *blockSet) ownsDevicePath(dev string) bool {
 	return false
 }
 
+// ownsDevice is ownsDevicePath, and also matches a member named by another
+// path, such as /dev/dm-0 for a logical volume, by its device number.
+func (b *blockSet) ownsDevice(dev string) bool {
+	if b.ownsDevicePath(dev) {
+		return true
+	}
+	var st syscall.Stat_t
+	if err := syscall.Stat(dev, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFBLK {
+		return false
+	}
+	rdev := uint64(st.Rdev)
+	major := (rdev>>8)&0xfff | (rdev>>32)&^uint64(0xfff)
+	minor := rdev&0xff | (rdev>>12)&^uint64(0xff)
+	return b.hasMajMin(fmt.Sprintf("%d:%d", major, minor))
+}
+
 // resolveBlockSet asks the host's lsblk for the block-device tree and returns
 // the selected disk with its descendants. It fails closed: when lsblk fails,
 // its output cannot be read, the disk is not in it, or a device stacked on
@@ -763,6 +786,65 @@ func volumeGroupsOn(set *blockSet) ([]string, error) {
 	return vgs, nil
 }
 
+// Release frees disk for a caller that will overwrite the whole of it: it
+// unmounts, turns swap off, and stops LVM, device-mapper and RAID devices on
+// the disk. It writes no data. It returns an error when something still holds
+// the disk, or when the disk shares a volume group or an array with another
+// disk, so that the caller can stop before it destroys anything.
+func Release(disk string) error {
+	if err := unmountAll(disk); err != nil {
+		return err
+	}
+	set, err := resolveBlockSet(disk)
+	if err != nil {
+		return err
+	}
+	var held []string
+	var walk func(n blockNode)
+	walk = func(n blockNode) {
+		for _, c := range n.Children {
+			if c.Type != "part" {
+				held = append(held, fmt.Sprintf("%s (%s)", c.Name, c.Type))
+			}
+			walk(c)
+		}
+	}
+	walk(set.root)
+	for _, table := range []string{procMountsPath, procSwapsPath} {
+		data, err := os.ReadFile(table)
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", table, err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			if f := strings.Fields(line); len(f) > 0 && set.ownsDevice(f[0]) {
+				held = append(held, f[0])
+			}
+		}
+	}
+	if len(held) > 0 {
+		return fmt.Errorf("%s is still in use by %s", disk, strings.Join(held, ", "))
+	}
+	return nil
+}
+
+// stopArrays stops the md arrays on the disk, deepest first. resolveBlockSet
+// has already refused an array that also uses another disk.
+func stopArrays(set *blockSet) {
+	var walk func(n blockNode)
+	stopped := map[string]bool{}
+	walk = func(n blockNode) {
+		for _, c := range n.Children {
+			walk(c)
+		}
+		if (strings.HasPrefix(n.Type, "raid") || n.Type == "linear") && !stopped[n.Name] {
+			stopped[n.Name] = true
+			fmt.Fprintf(os.Stdout, "+ mdadm --stop /dev/%s (RAID on %s)\n", n.Name, set.disk)
+			_ = runner.Run("mdadm", "--stop", "/dev/"+n.Name)
+		}
+	}
+	walk(set.root)
+}
+
 // unmountAll aggressively releases all kernel and userspace references to disk
 // so that sfdisk can safely repartition it.
 //
@@ -827,11 +909,25 @@ func unmountAll(disk string) error {
 		}
 	}
 
+	// Turn off swap on the disk. A swap area on a logical volume is named
+	// /dev/dm-N here, and must be off before its group can be deactivated.
+	swaps, err := os.ReadFile(procSwapsPath)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", procSwapsPath, err)
+	}
+	for _, line := range strings.Split(string(swaps), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && set.ownsDevice(f[0]) {
+			fmt.Fprintf(os.Stdout, "+ swapoff %s\n", f[0])
+			_ = runner.Run("swapoff", f[0])
+		}
+	}
+
 	// Deactivate LVM volume groups and device-mapper devices backed by this
 	// disk. Without this, the LVM/dm layer holds the disk open and sfdisk's
 	// BLKRRPART ioctl fails, forcing --no-reread and leaving the kernel with
 	// a stale (potentially much smaller) partition table.
 	deactivateLVM(set, vgs)
+	stopArrays(set)
 
 	// Kill any processes still holding FDs open on any partition of this disk.
 	// fuser exits non-zero when no processes are found — that is fine.

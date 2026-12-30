@@ -372,14 +372,29 @@ func (c *installRun) partition(ctx context.Context) error {
 		return c.fail(ReasonInternal, ActionReportBug, "creating the scratch directory: %v", err)
 	}
 	c.work = work
+	disk := c.plan.Disk.Path
+	defs := c.defs
+	if !c.plan.Erase {
+		keep, err := c.keepDefinitions(ctx, disk)
+		if err != nil {
+			return c.stepFail(err, ReasonRepartError, ActionRetry, "reading the partitions of "+disk)
+		}
+		defs = append(keep, defs...)
+	}
 	defsDir := filepath.Join(work, "repart.d")
-	if err := repart.Write(defsDir, c.defs); err != nil {
+	if err := repart.Write(defsDir, defs); err != nil {
 		return c.fail(ReasonInternal, ActionReportBug, "writing the repart definitions: %v", err)
 	}
-	disk := c.plan.Disk.Path
 	c.rep.Progress(StepPartition, 5, "Preparing "+disk)
 	empty := "allow"
 	if c.plan.Erase {
+		// An old system on the disk can be live: LVM and RAID start at boot,
+		// a swap partition can be on, a person can have opened a volume. The
+		// kernel then cannot read the new table, and the install fails after
+		// the old data is gone. Release the disk before the first write.
+		if err := c.r.release(disk); err != nil {
+			return c.fail(ReasonRepartError, ActionChooseAnotherDisk, "%s is in use and was not changed: %v", disk, err)
+		}
 		// Old signatures and kernel partition devices of the previous table
 		// would make repart's new partitions busy, and its own wipe leaves
 		// the old filesystems in place.
@@ -434,6 +449,30 @@ func (c *installRun) partition(ctx context.Context) error {
 	}
 	c.rep.Progress(StepPartition, 100, "")
 	return nil
+}
+
+// keepDefinitions is repart.Keep for the disk the install shares.
+func (c *installRun) keepDefinitions(ctx context.Context, disk string) ([]repart.Definition, error) {
+	out, err := c.cmd().Run(ctx, "sfdisk", []string{"--json", disk}, CmdOpts{})
+	if err != nil {
+		return nil, ctx.Err() // no table: no partition to keep
+	}
+	// Keep needs only the types, so this reads no more than that.
+	var t struct {
+		PartitionTable struct {
+			Partitions []struct {
+				Type string `json:"type"`
+			} `json:"partitions"`
+		} `json:"partitiontable"`
+	}
+	if err := json.Unmarshal(out, &t); err != nil {
+		return nil, err
+	}
+	var table repart.Table
+	for i, p := range t.PartitionTable.Partitions {
+		table.Partitions = append(table.Partitions, repart.Partition{Index: i + 1, Type: p.Type})
+	}
+	return repart.Keep(table, c.defs), nil
 }
 
 // assignPartitions maps the partitions repart created to their roles by the
@@ -582,11 +621,16 @@ func (c *installRun) unlockRoot(ctx context.Context) error {
 		// Only the transient key slot is left (TPM only, or SysInstall Run).
 		key = c.tkey
 	}
-	if _, err := c.runCmd(ctx, CmdOpts{Stdin: key, Quiet: true},
+	// The open ignores a Cancel: a cryptsetup killed after it made the
+	// mapping reports failure, and the cleanup would leave the volume open.
+	if _, err := c.runCmd(context.WithoutCancel(ctx), CmdOpts{Stdin: key, Quiet: true},
 		"cryptsetup", "open", "--type", "luks2", "--key-file=-", c.rootPart, c.mapper); err != nil {
 		return c.stepFail(err, ReasonLUKSError, ActionRetry, "unlocking the root")
 	}
 	c.mapperOpen = true
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	c.rootDev = "/dev/mapper/" + c.mapper
 	c.rep.Progress(StepMount, 20, "")
 	return nil
@@ -621,10 +665,14 @@ func (c *installRun) mountTarget(ctx context.Context) error {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return c.fail(ReasonInternal, ActionReportBug, "creating a mount point: %v", err)
 		}
-		if _, err := c.runCmd(ctx, CmdOpts{}, "mount", m.dev, dir); err != nil {
+		// As with the open: a killed mount can still have mounted.
+		if _, err := c.runCmd(context.WithoutCancel(ctx), CmdOpts{}, "mount", m.dev, dir); err != nil {
 			return c.stepFail(err, ReasonInternal, ActionRetry, "mounting "+m.dir)
 		}
 		c.mounts = append(c.mounts, dir)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	c.rep.Progress(StepMount, 100, "")
 	return nil
