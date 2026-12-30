@@ -159,17 +159,12 @@ var phaseFor = map[string][]string{
 	StepFinalize:       {PhaseUnmountPartitions},
 }
 
-func (s *Service) run(ctx context.Context, c *varlink.Call, w varlink.ReplyWriter) error {
-	var p RunParams
-	if err := c.Decode(&p); err != nil || p.Node == "" {
-		return invalidParam("node")
-	}
-	if err := s.checkAuth(ctx, IfaceSysInstall+".Run"); err != nil {
-		return err
-	}
+// checkRun probes the machine and finds the disk that p names. The error is
+// the Varlink error for a disk that cannot take the install.
+func (s *Service) checkRun(ctx context.Context, p RunParams) (ProbeResult, *Disk, error) {
 	pr, err := s.exec.Probe(ctx)
 	if err != nil {
-		return err
+		return pr, nil, err
 	}
 	var disk *Disk
 	for i := range pr.Disks {
@@ -178,21 +173,32 @@ func (s *Service) run(ctx context.Context, c *varlink.Call, w varlink.ReplyWrite
 		}
 	}
 	if disk == nil {
-		return systemErr(errnoENODEV, "ENODEV", "no such block device: "+p.Node)
+		return pr, nil, systemErr(errnoENODEV, "ENODEV", "no such block device: "+p.Node)
 	}
 	switch {
 	case disk.SizeBytes < disk.MinimalSizeBytes:
-		return sysInstallErr("DiskTooSmall", map[string]any{
+		return pr, nil, sysInstallErr("DiskTooSmall", map[string]any{
 			"minimalSizeBytes": disk.MinimalSizeBytes, "currentSizeBytes": disk.SizeBytes})
 	case !p.Erase && disk.ForeignLabel:
-		return sysInstallErr("ConflictingDiskLabelPresent", nil)
+		return pr, nil, sysInstallErr("ConflictingDiskLabelPresent", nil)
 	case !p.Erase && disk.ExistingData.HasPartitionTable && disk.FreeBytes < disk.MinimalSizeBytes:
-		return sysInstallErr("InsufficientFreeSpace", map[string]any{
+		return pr, nil, sysInstallErr("InsufficientFreeSpace", map[string]any{
 			"minimalSizeBytes": disk.MinimalSizeBytes,
 			"needFreeBytes":    disk.MinimalSizeBytes - disk.FreeBytes,
 			"currentSizeBytes": disk.SizeBytes})
 	}
+	return pr, disk, nil
+}
 
+func (s *Service) run(ctx context.Context, c *varlink.Call, w varlink.ReplyWriter) error {
+	var p RunParams
+	if err := c.Decode(&p); err != nil || p.Node == "" {
+		return invalidParam("node")
+	}
+	if err := s.checkAuth(ctx, IfaceSysInstall+".Run"); err != nil {
+		return err
+	}
+	// begin comes before the check, as in io.tunaos.Fisherman.Install.
 	ictx, finish, err := s.begin(context.WithoutCancel(ctx))
 	switch err {
 	case nil:
@@ -200,6 +206,18 @@ func (s *Service) run(ctx context.Context, c *varlink.Call, w varlink.ReplyWrite
 		return systemErr(errnoEBUSY, "EBUSY", "an install is already running")
 	default:
 		return systemErr(errnoEBUSY, "EBUSY", "the system is already installed")
+	}
+	cctx, stop := checkContext(ctx, ictx)
+	pr, disk, err := s.checkRun(cctx, p)
+	stop()
+	if ictx.Err() != nil {
+		s.log.Info("install cancelled during the check")
+		finish(false)
+		return systemErr(errnoECANCELED, "ECANCELED", "install cancelled")
+	}
+	if err != nil {
+		finish(false)
+		return err
 	}
 
 	// gnome-setup replaces the empty password over io.systemd.CryptEnroll

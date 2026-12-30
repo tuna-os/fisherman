@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the dracut shell. An existing `root=` is not changed.
 - **gnome-initial-setup skips the carried pages on a composefs system that
   shows no `/usr` at install time.** Its `/etc` vendor file is extended.
+- **A `Cancel` while fishermand still checks the disks stops the install.**
+  `Install` and `io.systemd.SysInstall.Run` counted as installing only after
+  the check. A `Cancel` in that time got `wasInstalling: false` and was
+  forgotten, and the install then erased the disk. Now the install counts
+  from the accepted call. The stream ends with `cancelled`, and `Run` fails
+  with `ECANCELED`.
 - **fishermand creates the account without `useradd`.** `useradd --root`
   chroots into the deployment, and there shadow-utils 4.15 (EL10) fails with
   "failure while writing changes to /etc/passwd". fishermand now writes the
