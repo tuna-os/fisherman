@@ -43,8 +43,21 @@ check_boot_receipt() {
     "$run" "test -e $RECEIPT_COLLECTION/collection.json" 2>/dev/null && break
     sleep "${RECEIPT_WAIT_SECONDS:-2}"
   done
-  if ! "$run" "cat $RECEIPT_PATH" >"$out/install-receipt.json" 2>/dev/null; then
-    echo "❌ receipt: $RECEIPT_PATH is missing on the installed system"
+  # ssh exits 255 when the connection itself fails (a busy first boot can
+  # outlast ConnectTimeout): read again, and do not call the file missing.
+  local read_rc try
+  for try in 1 2 3 4 5; do
+    read_rc=0
+    "$run" "cat $RECEIPT_PATH" >"$out/install-receipt.json" 2>"$out/receipt-read.err" || read_rc=$?
+    [ "$read_rc" = 255 ] && [ "$try" -lt 5 ] || break
+    sleep "${RECEIPT_WAIT_SECONDS:-2}"
+  done
+  if [ "$read_rc" != 0 ]; then
+    if [ "$read_rc" = 255 ]; then
+      echo "❌ receipt: could not read $RECEIPT_PATH over SSH: $(tail -n 1 "$out/receipt-read.err")"
+    else
+      echo "❌ receipt: $RECEIPT_PATH is missing on the installed system"
+    fi
     return 1
   fi
   for f in collection.json bootc-status.json bootc-version.txt; do
