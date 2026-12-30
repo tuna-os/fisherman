@@ -837,8 +837,13 @@ func EnablePrintServices(target string) (enabled, missing []string) {
 	return enabled, missing
 }
 
+// fstabEscaper writes the characters that end an fstab field or line, and the
+// backslash itself, as the octal escapes of fstab(5).
+var fstabEscaper = strings.NewReplacer(`\`, `\134`, " ", `\040`, "\t", `\011`, "\n", `\012`)
+
 // AppendFstabEntry appends an fstab entry to the installed system at target.
-// Works for both composefs-native and ostree-based deployments.
+// Works for both composefs-native and ostree-based deployments. The entry
+// starts on its own line, and the mountpoint is escaped as fstab(5) asks.
 func AppendFstabEntry(target, uuid, mountpoint, fstype, options string) error {
 	d, err := ResolveDeployment(target)
 	if err != nil {
@@ -852,12 +857,25 @@ func AppendFstabEntry(target, uuid, mountpoint, fstype, options string) error {
 		options = "defaults"
 	}
 	fstabPath := filepath.Join(etcDir, "fstab")
-	f, err := os.OpenFile(fstabPath, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o644)
+	f, err := os.OpenFile(fstabPath, os.O_APPEND|os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return fmt.Errorf("opening fstab %s: %w", fstabPath, err)
 	}
 	defer f.Close()
-	entry := fmt.Sprintf("UUID=%s\t%s\t%s\t%s\t0 0\n", uuid, mountpoint, fstype, options)
+	entry := fmt.Sprintf("UUID=%s\t%s\t%s\t%s\t0 0\n", uuid, fstabEscaper.Replace(mountpoint), fstype, options)
+	fi, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat fstab %s: %w", fstabPath, err)
+	}
+	if fi.Size() > 0 {
+		last := make([]byte, 1)
+		if _, err := f.ReadAt(last, fi.Size()-1); err != nil {
+			return fmt.Errorf("reading fstab %s: %w", fstabPath, err)
+		}
+		if last[0] != '\n' {
+			entry = "\n" + entry
+		}
+	}
 	if _, err := f.WriteString(entry); err != nil {
 		return fmt.Errorf("writing fstab entry: %w", err)
 	}
