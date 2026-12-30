@@ -64,6 +64,7 @@ mounts, which the boot-disk rule needs.
     cpu_threads     int      online logical CPUs
     cpu_cores       int      distinct physical cores among them (= cpu_threads when the kernel exposes no topology)
     uefi            bool     booted through UEFI firmware
+    secure_boot     bool     Secure Boot is enforced; false when off or unreadable
     meets_requirements bool  unmet is empty
     unmet[]         string   any of "ram", "cpu", "uefi", in that order; [] when none
   live
@@ -844,6 +845,7 @@ The output for a laptop booted from a live USB, pinned by
     "cpu_threads": 8,
     "cpu_cores": 4,
     "uefi": true,
+    "secure_boot": false,
     "meets_requirements": true,
     "unmet": []
   },

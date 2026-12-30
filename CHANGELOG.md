@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ✨ Added
+
+- **The probe says whether Secure Boot is on** (`system.secure_boot`), so a
+  frontend can stop preselecting a TPM unlock with no PIN when it is off
+  (tuna-os/ohio#590).
+
 ### 🐛 Fixed
 
 - **The new account gets the desktop of the live session.** GDM found no

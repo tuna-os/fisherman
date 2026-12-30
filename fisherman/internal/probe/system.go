@@ -36,8 +36,11 @@ type System struct {
 	CPUThreads int   `json:"cpu_threads"`
 	// CPUCores counts distinct physical cores. It equals CPUThreads when
 	// the kernel exposes no topology.
-	CPUCores          int      `json:"cpu_cores"`
-	UEFI              bool     `json:"uefi"`
+	CPUCores int  `json:"cpu_cores"`
+	UEFI     bool `json:"uefi"`
+	// SecureBoot: the firmware is enforcing Secure Boot. False when it is
+	// off, in BIOS mode, or when the firmware variable cannot be read.
+	SecureBoot        bool     `json:"secure_boot"`
 	MeetsRequirements bool     `json:"meets_requirements"`
 	Unmet             []string `json:"unmet"`
 }
@@ -57,6 +60,7 @@ func (p *Prober) System() (System, error) {
 		CPUThreads: threads,
 		CPUCores:   cores,
 		UEFI:       p.uefi(),
+		SecureBoot: p.secureBoot(),
 		Unmet:      []string{},
 	}
 	if s.RAMBytes < MinRAMBytes {
@@ -189,4 +193,15 @@ func (p *Prober) uefi() bool {
 	}
 	_, err := p.run("test", "-d", "/sys/firmware/efi")
 	return err == nil
+}
+
+// secureBootVar is the firmware's SecureBoot variable: four bytes of
+// attributes, then 1 when Secure Boot is enforced.
+const secureBootVar = "/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"
+
+// secureBoot reads secureBootVar. A Flatpak sandbox has no /sys/firmware, so
+// there the host is asked.
+func (p *Prober) secureBoot() bool {
+	b, err := p.hostReadFile(secureBootVar)
+	return err == nil && len(b) == 5 && b[4] == 1
 }
