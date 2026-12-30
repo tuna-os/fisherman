@@ -246,6 +246,10 @@ func planPersistentMounts(r *recipe.Recipe, dep deployment) ([]persistentMount, 
 	return plan, nil
 }
 
+// fstabUnescaper decodes the octal escapes post.AppendFstabEntry writes in a
+// mountpoint.
+var fstabUnescaper = strings.NewReplacer(`\134`, `\`, `\040`, " ", `\011`, "\t", `\012`, "\n")
+
 // fstabMounts reads an fstab and returns device spec by mountpoint. Swap
 // lines are keyed by their spec, since they all mount at "none".
 func fstabMounts(path string) map[string]string {
@@ -259,7 +263,7 @@ func fstabMounts(path string) map[string]string {
 		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
-		key := filepath.Clean(f[1])
+		key := filepath.Clean(fstabUnescaper.Replace(f[1]))
 		if f[2] == "swap" {
 			key = "swap:" + f[0]
 		}

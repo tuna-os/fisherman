@@ -493,3 +493,29 @@ func TestPersistMounts_VarDiskOnComposeFsDeploymentIsRefused(t *testing.T) {
 		t.Errorf("/var/home on composefs mounted at %q, want %q", mounted, want)
 	}
 }
+
+// A mountpoint with a space is written as \040 and read back, so a second
+// run adds nothing and a conflict is still seen. The image's fstab has no
+// final newline (#590).
+func TestWritePersistentMounts_EscapedMountpoint(t *testing.T) {
+	target, dep := ostreeTarget(t)
+	const image = "LABEL=x\t/var/log\text4\tdefaults\t0 0"
+	if err := os.WriteFile(filepath.Join(dep.EtcDir, "fstab"), []byte(image), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan := []persistentMount{{Field: "customMounts[2]", Device: "/dev/sdb1", Mountpoint: "/var/my data", Fstype: "ext4", UUID: "1111", Options: "defaults"}}
+	want := image + "\nUUID=1111\t/var/my\\040data\text4\tdefaults\t0 0\n"
+	for run := 1; run <= 2; run++ {
+		if err := writePersistentMounts(target, dep, plan); err != nil {
+			t.Fatal(err)
+		}
+		if got := readFstab(t, dep); got != want {
+			t.Fatalf("run %d: fstab =\n%q\nwant\n%q", run, got, want)
+		}
+	}
+
+	other := []persistentMount{{Field: "customMounts[3]", Device: "/dev/sdc1", Mountpoint: "/var/my data", Fstype: "xfs", UUID: "2222", Options: "defaults"}}
+	if err := writePersistentMounts(target, dep, other); err == nil || !strings.Contains(err.Error(), "already mounts") {
+		t.Fatalf("writePersistentMounts = %v, want a conflict at the escaped mountpoint", err)
+	}
+}
