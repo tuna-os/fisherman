@@ -109,6 +109,8 @@ type migrateFixture struct {
 	targetTable string
 	// umountFails keeps the second mount busy.
 	umountFails bool
+	// undoRecord is the record of medium-live-undo on the medium.
+	undoRecord bool
 }
 
 const (
@@ -157,6 +159,15 @@ func newMigrateFixture(t *testing.T, tpm bool) *migrateFixture {
 				return nil, err, true
 			}
 			// The live system booted: it has a machine-id of its own.
+			if fx.undoRecord {
+				undo := filepath.Join(dir, "ostree/deploy/default/var/lib/medium-live/undo")
+				if err := os.MkdirAll(undo, 0o700); err != nil {
+					return nil, err, true
+				}
+				if err := os.WriteFile(filepath.Join(undo, "complete"), nil, 0o644); err != nil {
+					return nil, err, true
+				}
+			}
 			return nil, os.WriteFile(filepath.Join(dir, fDep, "etc/machine-id"), []byte(fLiveID+"\n"), 0o644), true
 		case name == "umount":
 			if fx.umountFails {
@@ -214,6 +225,21 @@ func (fx *migrateFixture) neverClosed(t *testing.T) {
 		if strings.Contains(fx.cmd.normalized(), bad) {
 			t.Errorf("%q ran on a migrated system:\n%s", bad, fx.cmd.normalized())
 		}
+	}
+}
+
+func TestMigrateDoesNotWarnWhenTheMediumRemovesTheLiveAccount(t *testing.T) {
+	fx := newMigrateFixture(t, false)
+	fx.undoRecord = true
+	rep := &recReporter{}
+	if err := fx.real.Install(context.Background(), passphrasePlan(), rep); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if events := strings.Join(rep.events, "\n"); strings.Contains(events, "stay on the installed system") {
+		t.Errorf("a warning about an account that goes away:\n%s", events)
+	}
+	if _, ok := fx.left["ostree/deploy/default/var/lib/medium-live/undo/complete"]; !ok {
+		t.Error("the record is gone: the first start would keep the live account")
 	}
 }
 

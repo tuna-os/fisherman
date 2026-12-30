@@ -470,9 +470,19 @@ func (c *installRun) liveFixups(context.Context) error {
 	if _, err := postfix.RemoveMediumExtras(c.mnt("root"), ""); err != nil {
 		c.rep.Warn(StepPostFixups, "a file of the installer medium stays on the installed system: "+err.Error())
 	}
-	c.rep.Warn(StepPostFixups, "the account and the settings of the live session stay on the installed system")
+	if !c.liveSessionUndone() {
+		c.rep.Warn(StepPostFixups, "the account and the settings of the live session stay on the installed system")
+	}
 	c.rep.Progress(StepPostFixups, 100, "")
 	return nil
+}
+
+// liveSessionUndone tells whether the medium recorded what its live session
+// changed. The first start from the disk then removes the live account and its
+// settings (medium-live-undo in tunaOS). A medium without it leaves them.
+func (c *installRun) liveSessionUndone() bool {
+	found, err := filepath.Glob(filepath.Join(c.mnt("root"), "ostree/deploy/*/var/lib/medium-live/undo/complete"))
+	return err == nil && len(found) > 0
 }
 
 func (c *installRun) liveBootloader(context.Context) error {

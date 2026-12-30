@@ -369,7 +369,7 @@ The step ids and their order do not change. This is what each step does:
 | `mount` | Tests that the empty passphrase opens nothing, unlocks the root, and removes the install key for a TPM-only disk. No keyslot changes after this step. It mounts nothing. |
 | `install_os` | Calls `Run(target)` with `more`. Its steps and percentage move the bar. Then it runs `medium-migrate-finish DISK`. |
 | `configure` | Mounts the moved root a second time, at its top level, and applies `ConfigureTarget` to the deployment. Its `/etc` is the `/etc` of the session. Then makes the home directory of the new account. |
-| `post_fixups` | Removes the medium's system extension. Warns that the live account stays. |
+| `post_fixups` | Removes the medium's system extension. Warns that the live account stays, if the medium has no `medium-live-undo` record. |
 | `bootloader` | Nothing: `medium-migrate-finish` did it. |
 | `finalize` | Unmounts the second mount. The LUKS volume stays open, because the session runs on it. |
 
@@ -396,11 +396,11 @@ Cancel and failures:
 
 Limits:
 
-- **The live account, its automatic login, its sudo rule with no password and
-  the other live settings stay on the installed disk.** The session runs as
-  that account, so fishermand cannot remove it here. The install warns.
-  Automatic login changes only when `ConfigureTarget` asks for it. Do not offer
-  this path to users before tunaOS removes the account (tunaOS#4908).
+- **fishermand does not remove the live account, its automatic login or its sudo
+  rule with no password.** The session runs as that account. The medium does it
+  at the first start from the disk, with `medium-live-undo` (tunaOS#4908). The
+  record of that is `/var/lib/medium-live/undo/complete`. On a medium without
+  it, the account stays and the install warns: do not offer this path there.
 - The new account gets the next free UID after the live account.
 - The host name reaches `/etc/hostname`; the running session keeps its name
   until the next start.
