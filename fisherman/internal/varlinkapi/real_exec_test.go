@@ -286,16 +286,15 @@ func (f *fakeCrypt) Run(_ context.Context, name string, args []string, stdin []b
 	case name == "cryptsetup" && args[0] == "luksUUID":
 		return []byte("99999999-aaaa-bbbb-cccc-dddddddddddd\n"), nil
 	case name == "cryptsetup" && args[0] == "luksDump":
-		var b strings.Builder
-		b.WriteString("LUKS header information\nVersion:       \t2\n\nKeyslots:\n")
+		slots := make([]string, 0, len(f.slots))
 		for _, s := range f.slots {
-			fmt.Fprintf(&b, "  %d: luks2\n\tKey:       \t512 bits\n", s)
+			slots = append(slots, fmt.Sprintf(`"%d":{"type":"luks2"}`, s))
 		}
-		b.WriteString("Tokens:\n")
+		token := ""
 		if f.tpm {
-			b.WriteString("  0: systemd-tpm2\n\tKeyslot:  1\n")
+			token = `"0":{"type":"systemd-tpm2","keyslots":["1"]}`
 		}
-		return []byte(b.String()), nil
+		return fmt.Appendf(nil, `{"keyslots":{%s},"tokens":{%s}}`, strings.Join(slots, ","), token), nil
 	case name == "systemd-cryptenroll":
 		for _, a := range args {
 			if v, ok := strings.CutPrefix(a, "--wipe-slot="); ok {
