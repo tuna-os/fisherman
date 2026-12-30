@@ -4,7 +4,7 @@ package varlinkapi
 
 // An end-to-end run of Real.Install against loop devices. It needs root and
 // the host tools (systemd-repart, cryptsetup, sfdisk, losetup, mkfs.vfat,
-// mkfs.ext4, mkfs.btrfs, btrfstune, e2fsck, tune2fs, useradd, chpasswd,
+// mkfs.ext4, mkfs.btrfs, btrfstune, e2fsck, tune2fs, chpasswd,
 // systemd-firstboot).
 //
 //	go test -c -tags integration -o /path/it.test ./internal/varlinkapi
