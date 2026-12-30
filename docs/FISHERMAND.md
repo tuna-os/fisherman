@@ -102,11 +102,15 @@ That file carries an AppStream component with an `agreement` of type
 
 The daemon enforces this state machine:
 
-1. `idle`: `Install` with `confirmed: true` and a valid config moves to
-   `installing`.
+1. `idle`: `Install` with `confirmed: true` moves to `installing`. The
+   daemon then checks the config and the disks. A config that is not valid
+   fails with `InvalidConfig` and returns to `idle`.
 2. `installing`: another `Install` fails with `InstallInProgress`. Only
    `Cancel` stops the install; a dropped connection only stops that
-   client's event stream, never the install.
+   client's event stream, never the install. A `Cancel` during the check
+   stops the install too: the only event is then `cancelled`, with no
+   `stepId`, and the disk is unchanged. A `Cancel` that arrives before the
+   `Install` call stops nothing and answers `wasInstalling: false`.
 3. A failed or cancelled install returns to `idle`. You can retry.
 4. A complete install moves to `installed`. `Handoff` works. Another
    `Install` fails with `AlreadyInstalled`.
@@ -197,7 +201,14 @@ server).
   `/usr/share` copy and keeps its entries. gnome-initial-setup then does not
   ask again on the first boot. Without a carried value it writes nothing, and
   it never writes on the live system. A deployment without
-  gnome-initial-setup is left alone.
+  gnome-initial-setup is left alone. A composefs state directory has no
+  `usr`; there, an `/etc/gnome-initial-setup/vendor.conf` from the image
+  shows that the image has gnome-initial-setup.
+- The new account gets the desktop session of the live system. The configure
+  step reads `Session=` and `XSession=` from
+  `/var/lib/AccountsService/users/liveuser` and writes them to the record of
+  the new account in the target's `/var`. Without such a record it writes
+  nothing.
 - `Run` errors: `ConflictingDiskLabelPresent`, `InsufficientFreeSpace` and
   `DiskTooSmall` when `erase` is false or the disk is too small. A failed
   install returns `io.systemd.System` with an errno (`ENODEV` for a lost
@@ -307,8 +318,8 @@ image (ESP, /boot, root).
 | `tpm2_enroll` | Checks that repart sealed the TPM2 token. |
 | `mount` | Opens the root, gives each copied filesystem a new UUID (vfat, ext4, btrfs, xfs), then mounts root, /boot and the ESP. A btrfs seed flag is cleared. |
 | `install_os` | Checks for a deployment and a pristine machine-id. |
-| `configure` | `systemd-firstboot --root`, `useradd`, the password hash, autologin (GDM), privacy. Applied to every deployment. |
-| `post_fixups` | `internal/postfix`: references rewritten, live entry (`medium-live`, `tunaos.live`) and the medium sysext removed, `rd.luks.uuid` and crypttab, root grown. |
+| `configure` | `systemd-firstboot --root`, the user account (written into `/etc` directly), the password hash, the live session's desktop session, autologin (GDM), privacy. Applied to every deployment. |
+| `post_fixups` | `internal/postfix`: references rewritten, live entry (`medium-live`, `tunaos.live`) and the medium sysext removed, `rd.luks.uuid` and crypttab, `root=UUID=` on a boot entry that has no `root=`, root grown. |
 | `bootloader` | `efibootmgr` entry for shim, when efivars exist. |
 | `finalize` | Unmount, close LUKS, remove the scratch tree. |
 

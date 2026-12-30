@@ -140,7 +140,7 @@ func newMigrateFixture(t *testing.T, tpm bool) *migrateFixture {
 	fx.cmd.hook = func(_ context.Context, name string, args []string, _ CmdOpts) ([]byte, error, bool) {
 		line := filepath.Base(name) + " " + strings.Join(args, " ")
 		switch filepath.Base(name) {
-		case "systemd-repart", "cryptsetup", "mount", "umount", "medium-migrate-finish", "useradd", "systemd-firstboot":
+		case "systemd-repart", "cryptsetup", "mount", "umount", "medium-migrate-finish", "systemd-firstboot":
 			fx.call(strings.Fields(line)[0] + map[bool]string{true: " " + args[0]}[name == "cryptsetup"])
 		}
 		for prefix, err := range fx.fail {
@@ -257,7 +257,7 @@ func TestMigrateInstall(t *testing.T) {
 		t.Errorf("steps = %v, want %v", got, want)
 	}
 	want := []string{"systemd-repart", "cryptsetup luksUUID", "cryptsetup open", "cryptsetup open", "Run",
-		"medium-migrate-finish", "mount", "systemd-firstboot", "useradd", "umount"}
+		"medium-migrate-finish", "mount", "systemd-firstboot", "umount"}
 	if !slices.Equal(fx.calls, want) {
 		t.Errorf("calls = %v\nwant    %v", fx.calls, want)
 	}
@@ -550,7 +550,7 @@ func TestMigrateFailures(t *testing.T) {
 			fx.fail["medium-migrate-finish"] = &CmdError{Name: "medium-migrate-finish", Err: exitErr(1), Stderr: "ERROR: no boot entry"}
 		}, StepInstallOS, "making the disk bootable"},
 		{"second mount", func(fx *migrateFixture) { fx.fail["mount"] = errors.New("exit status 32") }, StepConfigure, "mounting the moved root"},
-		{"useradd", func(fx *migrateFixture) { fx.fail["useradd"] = errors.New("exit status 9") }, StepConfigure, "configuring the target"},
+		{"firstboot", func(fx *migrateFixture) { fx.fail["systemd-firstboot"] = errors.New("exit status 9") }, StepConfigure, "configuring the target"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := newMigrateFixture(t, false)
@@ -635,14 +635,14 @@ func TestMigrateNotStarted(t *testing.T) {
 // TestMigrateBusySecondMount: nothing deletes files through a mount of the
 // running root that does not go away.
 func TestMigrateBusySecondMount(t *testing.T) {
-	for name, useradd := range map[string]error{"complete": nil, "failed": errors.New("exit status 9")} {
+	for name, firstboot := range map[string]error{"complete": nil, "failed": errors.New("exit status 9")} {
 		t.Run(name, func(t *testing.T) {
 			fx := newMigrateFixture(t, false)
 			fx.umountFails = true
-			if useradd != nil {
-				fx.fail["useradd"] = useradd
+			if firstboot != nil {
+				fx.fail["systemd-firstboot"] = firstboot
 			}
-			if err := fx.real.Install(context.Background(), passphrasePlan(), &recReporter{}); (err != nil) != (useradd != nil) {
+			if err := fx.real.Install(context.Background(), passphrasePlan(), &recReporter{}); (err != nil) != (firstboot != nil) {
 				t.Fatalf("Install = %v", err)
 			}
 			m, _ := filepath.Glob(filepath.Join(fx.work, "install-*/mnt/root", fDep, "etc/machine-id"))
@@ -831,5 +831,23 @@ func TestConfigureRunningRootCopiesNothing(t *testing.T) {
 	}
 	if got := readFile(t, filepath.Join(dep, gisEtcVendorConf)); !strings.Contains(got, "skip=privacy;language;keyboard") {
 		t.Errorf("vendor.conf = %q", got)
+	}
+}
+
+// TestMigrateTakenGroupName: a group alone takes the name too, and the refusal
+// comes before a disk is written.
+func TestMigrateTakenGroupName(t *testing.T) {
+	fx := newMigrateFixture(t, false)
+	plan := passphrasePlan()
+	f := filepath.Join(fx.root, "etc/group")
+	if err := os.WriteFile(f, []byte("root:x:0:\n"+plan.Target.User.Username+":x:1001:\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ie := installErr(t, fx.real.Install(context.Background(), plan, &recReporter{}))
+	if ie.Step != StepValidateDevice || ie.NextAction != ActionChangeSettings {
+		t.Errorf("error = %+v", ie)
+	}
+	if len(fx.svc.ran()) != 0 || strings.Contains(fx.cmd.normalized(), "systemd-repart") {
+		t.Errorf("the disk was touched:\n%s", fx.cmd.normalized())
 	}
 }

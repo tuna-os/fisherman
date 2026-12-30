@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **The new account gets the desktop of the live session.** GDM found no
+  session for it and started GNOME Shell on an image with another desktop.
+  fishermand now copies `liveuser`'s session to the new account.
+- **A boot entry without `root=` gets one.** On an image with no `root=`
+  (Ubuntu composefs), the initramfs unlocked the volume and then stopped in
+  the dracut shell. An existing `root=` is not changed.
+- **gnome-initial-setup skips the carried pages on a composefs system that
+  shows no `/usr` at install time.** Its `/etc` vendor file is extended.
+- **A `Cancel` while fishermand still checks the disks stops the install.**
+  `Install` and `io.systemd.SysInstall.Run` counted as installing only after
+  the check. A `Cancel` in that time got `wasInstalling: false` and was
+  forgotten, and the install then erased the disk. Now the install counts
+  from the accepted call. The stream ends with `cancelled`, and `Run` fails
+  with `ECANCELED`.
+- **fishermand creates the account without `useradd`.** `useradd --root`
+  chroots into the deployment, and there shadow-utils 4.15 (EL10) fails with
+  "failure while writing changes to /etc/passwd". fishermand now writes the
+  account files itself.
+- **A copied locale, keymap or time zone replaces the image's own file.**
+  systemd 255 (Ubuntu, Debian) does not overwrite it on `--copy-*`, and the
+  configure step failed with "File exists".
 - **The probe names the live image on dmsquash-live media.** `live.live_image`
   fell back to `media-input.json` only on tacklebox media, so a frontend on
   any other live root without a booted bootc image got no image, matched no

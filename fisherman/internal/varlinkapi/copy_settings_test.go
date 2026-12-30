@@ -214,3 +214,147 @@ func TestGISHandoffNotCarried(t *testing.T) {
 		t.Error("vendor.conf written without gnome-initial-setup")
 	}
 }
+
+// TestCopyReplacesTheImagesOwnFiles: systemd 255 does not overwrite an
+// existing file on --copy-* even with --force ("Failed to copy host's
+// /etc/locale.conf: File exists", the Ubuntu image's LANG=C.UTF-8, tunaOS run
+// 46057651259). The image's file is gone before firstboot runs, but only for
+// a setting that is copied and that the host has.
+func TestCopyReplacesTheImagesOwnFiles(t *testing.T) {
+	fx := newInstallFixture(t, false)
+	root := filepath.Join(fx.work, "install-1", "mnt", "root")
+	dep := filepath.Join(root, "ostree/deploy/default/deploy/a.0")
+	writeFile(t, filepath.Join(fx.root, "etc/locale.conf"), "LANG=de_DE.UTF-8\n")
+	writeFile(t, filepath.Join(fx.root, "etc/vconsole.conf"), "KEYMAP=de\n")
+	for _, rel := range []string{"etc/locale.conf", "etc/vconsole.conf", "etc/localtime"} {
+		writeFile(t, filepath.Join(dep, rel), "image default\n")
+	}
+	var seen []string
+	fx.cmd.hook = func(_ context.Context, name string, args []string, _ CmdOpts) ([]byte, error, bool) {
+		if name != "systemd-firstboot" {
+			return nil, nil, false
+		}
+		for _, rel := range []string{"etc/locale.conf", "etc/vconsole.conf", "etc/localtime"} {
+			if _, err := os.Lstat(filepath.Join(dep, rel)); err == nil {
+				seen = append(seen, rel)
+			}
+		}
+		return nil, nil, true
+	}
+	// locale and keymap copied (the host has both), time zone copied but the
+	// host has none, so the image's own stays.
+	cfg := TargetConfig{CopyLocale: true, CopyKeymap: true, CopyTimezone: true}
+	if _, err := fx.real.configureTarget(context.Background(), root, []string{dep}, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(seen, ",") != "etc/localtime" {
+		t.Errorf("files in the deployment when firstboot ran = %v, want only etc/localtime (the host has none)", seen)
+	}
+	// An explicit value is not a copy: the image's file stays for firstboot to overwrite.
+	writeFile(t, filepath.Join(dep, "etc/locale.conf"), "image default\n")
+	seen = nil
+	if _, err := fx.real.configureTarget(context.Background(), root, []string{dep}, TargetConfig{Locale: "fr_FR.UTF-8", CopyLocale: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(seen, ","), "etc/locale.conf") {
+		t.Errorf("an explicit --locale lost the image's file: %v", seen)
+	}
+}
+
+// TestCarrySession: the account the installer creates gets the live
+// session's record in the stateroot's var, so GDM starts the image's desktop
+// (xfwl4) and not GNOME Shell (tunaOS run 46211400923, brussels:xfce).
+func TestCarrySession(t *testing.T) {
+	fx := newInstallFixture(t, false)
+	root := filepath.Join(fx.work, "install-1", "mnt", "root")
+	stateroot := filepath.Join(root, "ostree/deploy/default")
+	dep := filepath.Join(stateroot, "deploy/a.0")
+	writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+	writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+	run := func() error {
+		_, err := fx.real.configureTarget(context.Background(), root, []string{dep},
+			TargetConfig{User: &User{Username: "tester"}})
+		return err
+	}
+	rec := filepath.Join(stateroot, "var/lib/AccountsService/users/tester")
+	// no live record: nothing written
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(rec); err == nil {
+		t.Fatal("a record was written with nothing to carry")
+	}
+	writeFile(t, filepath.Join(fx.root, "var/lib/AccountsService/users/liveuser"), "[User]\nSession=xfwl4\nXSession=xfwl4\nSystemAccount=false\nIcon=x\n")
+	writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+	writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b) != "[User]\nSession=xfwl4\nXSession=xfwl4\nSystemAccount=false\n" {
+		t.Errorf("record = %q", b)
+	}
+	if fi, _ := os.Stat(rec); fi.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v", fi.Mode().Perm())
+	}
+	// a live record without a session carries nothing
+	os.Remove(rec)
+	writeFile(t, filepath.Join(fx.root, "var/lib/AccountsService/users/liveuser"), "[User]\nIcon=x\n")
+	writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+	writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(rec); err == nil {
+		t.Error("a record without a session was carried")
+	}
+}
+
+// TestCarrySessionComposefs: a composefs deployment (<root>/state/deploy/<digest>,
+// Brussels) keeps /var in <root>/state/os/<name>/var, or links it from the
+// deployment. The record lands there (tunaOS run 46224785068).
+func TestCarrySessionComposefs(t *testing.T) {
+	for _, linked := range []bool{false, true} {
+		fx := newInstallFixture(t, false)
+		root := filepath.Join(fx.work, "install-1", "mnt", "root")
+		dep := filepath.Join(root, "state/deploy/abc123")
+		shared := filepath.Join(root, "state/os/default/var")
+		if err := os.MkdirAll(shared, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(dep, "etc/passwd"), "root:x:0:0:root:/root:/bin/bash\n")
+		writeFile(t, filepath.Join(dep, "etc/group"), "root:x:0:\n")
+		if linked {
+			if err := os.Symlink("../../os/default/var", filepath.Join(dep, "var")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeFile(t, filepath.Join(fx.root, "var/lib/AccountsService/users/liveuser"), "[User]\nSession=xfwl4\n")
+		if _, err := fx.real.configureTarget(context.Background(), root, []string{dep},
+			TargetConfig{User: &User{Username: "tester"}}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := os.ReadFile(filepath.Join(shared, "lib/AccountsService/users/tester"))
+		if err != nil || string(b) != "[User]\nSession=xfwl4\nXSession=xfwl4\nSystemAccount=false\n" {
+			t.Errorf("linked=%v: record = %q, %v", linked, b, err)
+		}
+	}
+}
+
+// TestGISHandoffComposefsStateDir: a composefs deployment dir has etc and no
+// usr; its /etc vendor file is the skip list to extend (run 46226872513).
+func TestGISHandoffComposefsStateDir(t *testing.T) {
+	fx, root, dep := gisFixture(t, map[string]string{"etc/locale.conf": "LANG=de_DE.UTF-8\n"})
+	os.RemoveAll(filepath.Join(dep, "usr"))
+	writeFile(t, filepath.Join(dep, gisEtcVendorConf), "[pages]\nskip=welcome;ubuntu_pro\n")
+	if _, err := fx.real.configureTarget(context.Background(), root, []string{dep}, TargetConfig{CopyLocale: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(dep, gisEtcVendorConf))
+	if string(got) != "[pages]\nskip=welcome;ubuntu_pro;language\n" {
+		t.Errorf("vendor.conf =\n%s", got)
+	}
+}

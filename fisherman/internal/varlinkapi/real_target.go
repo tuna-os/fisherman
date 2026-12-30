@@ -2,6 +2,7 @@ package varlinkapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,13 +13,14 @@ import (
 
 // configureTarget applies ConfigureTarget's choices to every deployment of
 // the mounted copy: locale, keymap, time zone and hostname through
-// systemd-firstboot --root, the user account through useradd and chpasswd,
+// systemd-firstboot --root, the user account by editing the deployment's /etc,
 // autologin, and the privacy choice. Each deployment gets the same settings,
 // because the installed system boots whichever deployment is current.
 //
 // root is the mounted target root and every deployment lies under it. The
-// function refuses anything else: systemd-firstboot and useradd with a
-// wrong --root would edit the machine that runs the installer.
+// function refuses anything else: a wrong systemd-firstboot --root, or
+// account files under a wrong directory, would edit the machine that runs
+// the installer.
 //
 // The returned strings are warnings (settings that could not be applied
 // without failing the install).
@@ -62,6 +64,7 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 	// Locale, keymap, time zone, hostname. stdin stays empty so firstboot
 	// can never prompt.
 	args := []string{"--root=" + d, "--force"}
+	var copied []string // files the host's setting replaces in the deployment
 	// A value from ConfigureTarget wins over a copy from the running system.
 	// systemd-firstboot copies a setting only when the running system has
 	// one (/etc/locale.conf, /etc/vconsole.conf, /etc/localtime).
@@ -70,21 +73,27 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 		args = append(args, "--locale="+t.Locale)
 	case t.CopyLocale && !r.isLiveFile(d, "etc/locale.conf"):
 		args = append(args, "--copy-locale")
+		copied = append(copied, "etc/locale.conf")
 	}
 	switch {
 	case t.Keymap != "":
 		args = append(args, "--keymap="+t.Keymap)
 	case t.CopyKeymap && !r.isLiveFile(d, "etc/vconsole.conf"):
 		args = append(args, "--copy-keymap")
+		copied = append(copied, "etc/vconsole.conf")
 	}
 	switch {
 	case t.TimeZone != "":
 		args = append(args, "--timezone="+t.TimeZone)
 	case t.CopyTimezone && !r.isLiveFile(d, "etc/localtime"):
 		args = append(args, "--copy-timezone")
+		copied = append(copied, "etc/localtime")
 	}
 	if t.Hostname != "" {
 		args = append(args, "--hostname="+t.Hostname)
+	}
+	if err := r.dropFilesToCopyOver(d, copied); err != nil {
+		return warns, err
 	}
 	if len(args) > 2 {
 		if _, err := c.Run(ctx, "systemd-firstboot", args, CmdOpts{}); err != nil {
@@ -98,8 +107,11 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 	}
 
 	if u := t.User; u != nil && u.Username != "" {
-		if err := r.createUser(ctx, d, u); err != nil {
+		if err := r.createUser(d, u); err != nil {
 			return warns, err
+		}
+		if err := r.carrySession(d, u.Username); err != nil {
+			warns = append(warns, "the desktop session of the live system is not carried to "+u.Username+": "+err.Error())
 		}
 		if t.Autologin {
 			if w := autologin(d, u.Username); w != "" {
@@ -135,31 +147,47 @@ func (r Real) isLiveFile(d, rel string) bool {
 	return err == nil && os.SameFile(live, target)
 }
 
+// dropFilesToCopyOver removes the deployment's own copy of each file that
+// systemd-firstboot --copy-* is about to take from the running system, when
+// the running system has it. systemd 255 (Ubuntu, Debian) does not overwrite
+// an existing file on --copy-* even with --force, and fails with "Failed to
+// copy host's /etc/locale.conf: File exists"; the Ubuntu image ships
+// /etc/locale.conf with LANG=C.UTF-8 (tunaOS run 46057651259, gurnard:pantheon).
+// systemd 257 overwrites. The host's choice must win on both, and a host
+// without the file leaves the image's default alone.
+func (r Real) dropFilesToCopyOver(d string, rels []string) error {
+	host := r.Root
+	if host == "" {
+		host = "/"
+	}
+	for _, rel := range rels {
+		if _, err := os.Lstat(filepath.Join(host, rel)); err != nil {
+			continue
+		}
+		if err := os.Remove(filepath.Join(d, rel)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("removing the image's /%s before the copy: %w", rel, err)
+		}
+	}
+	return nil
+}
+
 // createUser adds the account to the deployment's /etc. The home directory
 // is not created with useradd -m: on an ostree system /home is a symlink
 // into /var, which is not part of the deployment. A tmpfiles.d entry
 // creates it from /etc/skel at first boot instead, owned by the new user.
-func (r Real) createUser(ctx context.Context, d string, u *User) error {
-	home := "/home/" + u.Username
-	args := []string{"--root", d, "--no-create-home", "--home-dir", home, "--shell", "/bin/bash"}
-	if u.FullName != nil && *u.FullName != "" {
-		args = append(args, "--comment", *u.FullName)
+func (r Real) createUser(d string, u *User) error {
+	admin := ""
+	if u.Admin == nil || *u.Admin {
+		admin = adminGroup(d)
 	}
-	admin := u.Admin == nil || *u.Admin
-	if admin {
-		if g := adminGroup(d); g != "" {
-			args = append(args, "--groups", g)
-		}
-	}
-	args = append(args, u.Username)
-	if _, err := r.cmd().Run(ctx, "useradd", args, CmdOpts{}); err != nil {
+	// addUser, not `useradd --root`, which fails on EL10 (see useradd.go).
+	if err := addUser(d, u, admin); err != nil {
 		return err
 	}
 	if u.Password != nil && u.Password.Reveal() != "" {
 		// chpasswd --root chroots into the deployment and fails to lock its
-		// /etc/passwd on a hardened host, and a hash on useradd's argument
-		// list would show in the process table. Hash in process and edit
-		// the shadow file instead. A pre-hashed setting, which validation
+		// /etc/passwd on a hardened host. Hash in process and edit the
+		// shadow file instead. A pre-hashed setting, which validation
 		// accepts, is stored as it is.
 		hash, err := sha512crypt.ShadowHash(u.Password.Reveal())
 		if err != nil {
@@ -169,6 +197,7 @@ func (r Real) createUser(ctx context.Context, d string, u *User) error {
 			return err
 		}
 	}
+	home := "/home/" + u.Username
 	dir := filepath.Join(d, "etc", "tmpfiles.d")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
