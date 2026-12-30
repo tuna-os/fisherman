@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1017,5 +1020,236 @@ func TestRealInstallFinalizeCheckFailsClosed(t *testing.T) {
 	err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "tpm2_luks", Passphrase: ptr(Secret(""))}), &recReporter{})
 	if err == nil || !strings.Contains(err.Error(), "testing the installed disk for an empty passphrase: cryptsetup: exit status 5: Cannot use device") {
 		t.Fatalf("Install = %v, want the cryptsetup failure", err)
+	}
+}
+
+// TestRealInstallRepartCopyProgress: the percentages repart prints while it
+// copies the partitions become progress of the partition step, weighed by
+// the size of each medium partition (installer#515: the bar sat near 1 % for
+// the whole copy).
+func TestRealInstallRepartCopyProgress(t *testing.T) {
+	fx := newInstallFixture(t, false)
+	fx.cmd.hook = func(ctx context.Context, name string, args []string, o CmdOpts) ([]byte, error, bool) {
+		if name != "systemd-repart" || o.OnStderr == nil {
+			return nil, nil, false
+		}
+		defs := ""
+		for _, a := range args {
+			if v, ok := strings.CutPrefix(a, "--definitions="); ok {
+				defs = v
+			}
+		}
+		for _, f := range []string{"01-copy.conf", "02-copy.conf", "03-copy.conf"} {
+			for _, p := range []int{0, 50, 100} {
+				o.OnStderr(fmt.Sprintf("/dev/fakemed → %s/%s 1.0G/2.0G  %d%%", defs, f, p))
+			}
+		}
+		return nil, nil, false // the fake's normal layout output follows
+	}
+	rep := &partitionProgressReporter{recReporter: &recReporter{}}
+	if err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "luks_passphrase", Passphrase: ptr(Secret("x pass phrase"))}), rep); err != nil {
+		t.Fatalf("Install: %v\n%s", err, fx.cmd.normalized())
+	}
+	// ESP (100 MiB) and /boot (256 MiB) are 12 % of the copied bytes: the
+	// bar is far from the top while the root (88 %) is half done.
+	checkCopyProgress(t, rep.pcts)
+}
+
+// partitionProgressReporter records every progress value of the partition step.
+type partitionProgressReporter struct {
+	*recReporter
+	pcts []int
+}
+
+func (r *partitionProgressReporter) Progress(step string, pct int, msg string) {
+	if step == StepPartition {
+		r.pcts = append(r.pcts, pct)
+	}
+	r.recReporter.Progress(step, pct, msg)
+}
+
+// TestRealInstallRepartNotifyProgress: systemd 263 draws the copy percentages
+// only on a terminal, so through a pipe it sends them as sd_notify
+// X_SYSTEMD_PHASE_PROGRESS (runs 46185991965 and 46189487282: the bar sat at
+// its first value for the whole copy). Each partition starts with a
+// copying-partition message without a value, and at most one value per 100 ms
+// follows, so a small partition can send a single low one.
+func TestRealInstallRepartNotifyProgress(t *testing.T) {
+	full := []int{0, 50, 100}
+	for name, sent := range map[string][][]int{
+		"every value":                 {full, full, full},
+		"ESP and /boot send one each": {{1}, {1}, {1, 25, 50, 75, 100}},
+		"ESP and /boot send none":     {{}, {}, {1, 50, 100}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newInstallFixture(t, false)
+			fx.cmd.hook = func(ctx context.Context, name string, args []string, o CmdOpts) ([]byte, error, bool) {
+				if name != "systemd-repart" || o.OnNotify == nil {
+					return nil, nil, false
+				}
+				const phase = "STATUS=Phase copying-partition\nX_SYSTEMD_PHASE=copying-partition"
+				o.OnNotify("READY=1")
+				for _, values := range sent {
+					o.OnNotify(phase)
+					for _, p := range values {
+						o.OnNotify(fmt.Sprintf("%s\nX_SYSTEMD_PHASE_PROGRESS=%d", phase, p))
+					}
+				}
+				o.OnNotify("STATUS=Phase formatting-partition\nX_SYSTEMD_PHASE=formatting-partition")
+				return nil, nil, false
+			}
+			rep := &partitionProgressReporter{recReporter: &recReporter{}}
+			if err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "luks_passphrase", Passphrase: ptr(Secret("x pass phrase"))}), rep); err != nil {
+				t.Fatalf("Install: %v\n%s", err, fx.cmd.normalized())
+			}
+			checkCopyProgress(t, rep.pcts)
+		})
+	}
+}
+
+// checkCopyProgress: the bar never runs back, is around the middle while the
+// root copies, and reaches 95 at the end of the copy.
+func checkCopyProgress(t *testing.T, pcts []int) {
+	t.Helper()
+	mid := false
+	for i, p := range pcts {
+		if i > 0 && p < pcts[i-1] {
+			t.Errorf("the bar ran back: %v", pcts)
+		}
+		if p > 40 && p < 60 {
+			mid = true
+		}
+	}
+	if !mid || len(pcts) < 2 || pcts[len(pcts)-2] != 95 {
+		t.Errorf("partition progress = %v, want a value around 50 while the root copies and 95 at the end of the copy", pcts)
+	}
+}
+
+func TestRepartCopyLineWithThroughput(t *testing.T) {
+	for _, line := range []string{
+		"/dev/sda3 → /run/x/03-copy.conf 1.2G/14.8G  8%",
+		"/dev/sda3 → /run/x/03-copy.conf 1.2G/14.8G 120.3M/s  8%",
+		"/dev/sda3 → /run/x/03-copy.conf 600M/14.8G 1.0K/s 8%",
+	} {
+		m := repartCopyRe.FindStringSubmatch(line)
+		if m == nil || m[1] != "/run/x/03-copy.conf" || m[5] != "8" {
+			t.Errorf("%q: match = %q", line, m)
+		}
+	}
+}
+
+func TestNotifyListenerDeliversWhatCommandSent(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	nl, err := listenNotify(func(msg string) {
+		mu.Lock()
+		got = append(got, msg)
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: nl.path, Net: "unixgram"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"A=1", "X_SYSTEMD_PHASE_PROGRESS=7"} {
+		if _, err := c.Write([]byte(m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = c.Close()
+	nl.close() // drains what is queued
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 2 || got[1] != "X_SYSTEMD_PHASE_PROGRESS=7" {
+		t.Errorf("got %q", got)
+	}
+	if fileExists(nl.dir) {
+		t.Errorf("%s is still there", nl.dir)
+	}
+}
+
+// TestSystemCommanderGivesTheCommandANotifySocket: the child sees NOTIFY_SOCKET
+// and what it sends there reaches OnNotify.
+func TestSystemCommanderGivesTheCommandANotifySocket(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 is needed to send a datagram from the child")
+	}
+	var mu sync.Mutex
+	var got []string
+	_, err := SystemCommander().Run(context.Background(), "python3", []string{"-c",
+		"import os,socket;s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM);s.sendto(b'X_SYSTEMD_PHASE_PROGRESS=42',os.environ['NOTIFY_SOCKET'])"},
+		CmdOpts{OnNotify: func(msg string) {
+			mu.Lock()
+			got = append(got, msg)
+			mu.Unlock()
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != "X_SYSTEMD_PHASE_PROGRESS=42" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// TestCopyProgressFirstSourceWinsAndNeverRunsBack: repart can report one copy
+// on both channels, and a late lower percentage must not reach the frontend.
+func TestCopyProgressFirstSourceWinsAndNeverRunsBack(t *testing.T) {
+	const notify = "X_SYSTEMD_PHASE=copying-partition\nX_SYSTEMD_PHASE_PROGRESS="
+	const line = "/dev/x → /run/d/01-copy.conf 1.0G/2.0G  "
+	for _, tc := range []struct {
+		name string
+		feed func(p *copyProgress)
+		want []int
+	}{
+		{"stderr first", func(p *copyProgress) {
+			p.onStderr(line + "50%")
+			p.onNotify(notify + "90")
+			p.onStderr(line + "20%")
+		}, []int{52}},
+		{"notify first", func(p *copyProgress) {
+			p.onNotify(notify + "50")
+			p.onStderr(line + "90%")
+			p.onNotify(notify + "20") // a late lower value
+		}, []int{52}},
+	} {
+		rep := &partitionProgressReporter{recReporter: &recReporter{}}
+		p := &copyProgress{c: &installRun{rep: rep}, order: []string{"01-copy.conf"},
+			size: map[string]float64{"01-copy.conf": 1}, total: 1,
+			done: map[string]float64{}, last: -1, idx: -1}
+		tc.feed(p)
+		if !slices.Equal(rep.pcts, tc.want) {
+			t.Errorf("%s: progress = %v, want %v", tc.name, rep.pcts, tc.want)
+		}
+	}
+}
+
+// TestCopyProgressNextPartitionCompletesTheEarlierOnes: the last value heard
+// for a partition can be far below 100, and the next one starting says it is
+// copied.
+func TestCopyProgressNextPartitionCompletesTheEarlierOnes(t *testing.T) {
+	const phase = "X_SYSTEMD_PHASE=copying-partition"
+	for name, feed := range map[string]func(p *copyProgress){
+		"notify": func(p *copyProgress) {
+			p.onNotify(phase)
+			p.onNotify(phase + "\nX_SYSTEMD_PHASE_PROGRESS=1")
+			p.onNotify(phase)
+		},
+		"stderr": func(p *copyProgress) {
+			p.onStderr("/dev/x → /run/d/01-copy.conf 1.0M/2.0G  1%")
+			p.onStderr("/dev/x → /run/d/02-copy.conf 0.0M/2.0G  0%")
+		},
+	} {
+		rep := &partitionProgressReporter{recReporter: &recReporter{}}
+		p := &copyProgress{c: &installRun{rep: rep}, order: []string{"01-copy.conf", "02-copy.conf"},
+			size: map[string]float64{"01-copy.conf": 1, "02-copy.conf": 1}, total: 2,
+			done: map[string]float64{}, last: -1, idx: -1}
+		feed(p)
+		if len(rep.pcts) == 0 || rep.pcts[len(rep.pcts)-1] != 52 {
+			t.Errorf("%s: progress = %v, want it to end at 52", name, rep.pcts)
+		}
 	}
 }

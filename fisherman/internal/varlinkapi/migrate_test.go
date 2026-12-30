@@ -1,9 +1,11 @@
 package varlinkapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -849,5 +851,35 @@ func TestMigrateTakenGroupName(t *testing.T) {
 	}
 	if len(fx.svc.ran()) != 0 || strings.Contains(fx.cmd.normalized(), "systemd-repart") {
 		t.Errorf("the disk was touched:\n%s", fx.cmd.normalized())
+	}
+}
+
+// TestMigrateRepartLogsButFollowsNoCopy: repart copies nothing for a move, so
+// no copy progress is read from it, but a failure is on record all the same.
+func TestMigrateRepartLogsButFollowsNoCopy(t *testing.T) {
+	fx := newMigrateFixture(t, false)
+	var journal bytes.Buffer
+	fx.real.Log = slog.New(slog.NewTextHandler(&journal, nil))
+	var opts CmdOpts
+	next := fx.cmd.hook
+	fx.cmd.hook = func(ctx context.Context, name string, args []string, o CmdOpts) ([]byte, error, bool) {
+		if name == "systemd-repart" {
+			opts = o
+			return nil, &CmdError{Name: name, Err: errors.New("exit status 1"), Log: "why it failed"}, true
+		}
+		return next(ctx, name, args, o)
+	}
+	err := fx.real.Install(context.Background(), passphrasePlan(), &recReporter{})
+	if ie := installErr(t, err); ie.Reason != ReasonRepartError {
+		t.Fatalf("reason = %q", ie.Reason)
+	}
+	if opts.OnStderr != nil || opts.OnNotify != nil {
+		t.Error("a move reads copy progress")
+	}
+	if !slices.Equal(opts.Env, repartEnv) {
+		t.Errorf("repart env = %q", opts.Env)
+	}
+	if !strings.Contains(journal.String(), `line="why it failed"`) {
+		t.Errorf("journal:\n%s", journal.String())
 	}
 }

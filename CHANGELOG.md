@@ -20,6 +20,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A `Cancel` while the new volume opens no longer leaves it open.**
 - **The erase path of `fisherman` turns off swap on the disk.** It looked for
   swap areas in `/proc/mounts`, which does not list them.
+- **The progress bar follows the disk copy.** It stayed at its first value
+  while `systemd-repart` copied the medium. fishermand now reads the copy
+  percentages from repart's stderr and from its `sd_notify` messages, and
+  weighs them by partition size.
+- **A failed `systemd-repart` says why in the journal.** The `failed` event
+  has only one line of stderr. fishermand now logs up to 60 lines (16 KiB)
+  at warning level, and runs repart with debug logging. The event names the
+  last error line, not a debug line that follows it.
 - **The new account gets the desktop of the live session.** GDM found no
   session for it and started GNOME Shell on an image with another desktop.
   fishermand now copies `liveuser`'s session to the new account.

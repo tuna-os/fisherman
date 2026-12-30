@@ -119,7 +119,7 @@ func run(args []string, stderr io.Writer) int {
 		}
 		svc = varlinkapi.NewService(varlinkapi.NewMock(sc, *delay), log)
 	} else {
-		svc = varlinkapi.NewService(varlinkapi.Real{}, log)
+		svc = varlinkapi.NewService(varlinkapi.Real{Log: log}, log)
 		// Mutating calls ask the polkit authority; the policy ships
 		// with the installer image.
 		svc.SetChecker(auth.PkcheckChecker{})

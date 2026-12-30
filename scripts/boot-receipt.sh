@@ -30,6 +30,20 @@ if r["expected"].get("platform_manifest_digest"):
 json.dump(r, open(sys.argv[2], "w"))' "$1" "$2"
 }
 
+# receipt_read RUN FILE OUT ERR — copy FILE of the installed system to OUT
+# and return the status of the last read. ssh exits 255 when the connection
+# itself fails (a busy first boot can outlast ConnectTimeout): read again.
+receipt_read() {
+  local rc try
+  for try in 1 2 3 4 5; do
+    rc=0
+    "$1" "cat $2" >"$3" 2>"$4" || rc=$?
+    [ "$rc" = 255 ] && [ "$try" -lt 5 ] || break
+    sleep "${RECEIPT_WAIT_SECONDS:-2}"
+  done
+  return "$rc"
+}
+
 # check_boot_receipt RUN OUTDIR FISHERMAN
 #   RUN runs one shell command on the installed system (boot-verify.sh's
 #   ssh_root). FISHERMAN is the fisherman binary that installed it.
@@ -43,15 +57,11 @@ check_boot_receipt() {
     "$run" "test -e $RECEIPT_COLLECTION/collection.json" 2>/dev/null && break
     sleep "${RECEIPT_WAIT_SECONDS:-2}"
   done
-  # ssh exits 255 when the connection itself fails (a busy first boot can
-  # outlast ConnectTimeout): read again, and do not call the file missing.
-  local read_rc try
-  for try in 1 2 3 4 5; do
-    read_rc=0
-    "$run" "cat $RECEIPT_PATH" >"$out/install-receipt.json" 2>"$out/receipt-read.err" || read_rc=$?
-    [ "$read_rc" = 255 ] && [ "$try" -lt 5 ] || break
-    sleep "${RECEIPT_WAIT_SECONDS:-2}"
-  done
+  # A failed connection (255) says nothing about the file: do not call it
+  # missing.
+  local read_rc=0
+  receipt_read "$run" "$RECEIPT_PATH" "$out/install-receipt.json" \
+    "$out/receipt-read.err" || read_rc=$?
   if [ "$read_rc" != 0 ]; then
     if [ "$read_rc" = 255 ]; then
       echo "❌ receipt: could not read $RECEIPT_PATH over SSH: $(tail -n 1 "$out/receipt-read.err")"
@@ -61,7 +71,7 @@ check_boot_receipt() {
     return 1
   fi
   for f in collection.json bootc-status.json bootc-version.txt; do
-    "$run" "cat $RECEIPT_COLLECTION/$f" >"$out/boot-receipt/$f" 2>/dev/null \
+    receipt_read "$run" "$RECEIPT_COLLECTION/$f" "$out/boot-receipt/$f" /dev/null \
       || rm -f "$out/boot-receipt/$f"
   done
   "$run" "systemctl status --no-pager fisherman-boot-receipt.service" \
