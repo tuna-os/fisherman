@@ -110,6 +110,9 @@ func (r Real) configureDeployment(ctx context.Context, d string, t TargetConfig)
 		if err := r.createUser(d, u); err != nil {
 			return warns, err
 		}
+		if err := r.carrySession(d, u.Username); err != nil {
+			warns = append(warns, "the desktop session of the live system is not carried to "+u.Username+": "+err.Error())
+		}
 		if t.Autologin {
 			if w := autologin(d, u.Username); w != "" {
 				warns = append(warns, w)

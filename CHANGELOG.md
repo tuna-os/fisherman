@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **The new account gets the desktop of the live session.** GDM found no
+  session for it and started GNOME Shell on an image with another desktop.
+  fishermand now copies `liveuser`'s session to the new account.
+- **A boot entry without `root=` gets one.** On an image with no `root=`
+  (Ubuntu composefs), the initramfs unlocked the volume and then stopped in
+  the dracut shell. An existing `root=` is not changed.
+- **gnome-initial-setup skips the carried pages on a composefs system that
+  shows no `/usr` at install time.** Its `/etc` vendor file is extended.
 - **A `Cancel` while fishermand still checks the disks stops the install.**
   `Install` and `io.systemd.SysInstall.Run` counted as installing only after
   the check. A `Cancel` in that time got `wasInstalling: false` and was

@@ -41,6 +41,9 @@ type fakeCmd struct {
 	// unless the call keeps the token out: --disable-external-tokens (no
 	// plugin) or a --token-type other than systemd-tpm2 (run 45820164130).
 	tpmToken bool
+	// noRootKarg: the copied boot entry has no root= karg (composefs on
+	// Ubuntu).
+	noRootKarg bool
 	// the fixture gets populated on mount.
 	oldUUID map[string]string
 }
@@ -233,7 +236,11 @@ func (f *fakeCmd) mount(dev, dir string) error {
 		w("EFI/tunaos-live/vmlinuz", "live kernel")
 		w("EFI/fedora/grub.cfg", "search --fs-uuid ABCD-OLD\nroot=UUID=root-OLD\n")
 	case fBoot:
-		w("loader/entries/ostree-1.conf", "title TunaOS\noptions root=UUID=root-OLD rw\n")
+		entry := "title TunaOS\noptions root=UUID=root-OLD rw\n"
+		if f.noRootKarg {
+			entry = "title TunaOS\noptions rw\n"
+		}
+		w("loader/entries/ostree-1.conf", entry)
 		w("loader/entries/medium-live.conf", "title TunaOS Live\noptions root=UUID=root-OLD ro tunaos.live\n")
 		w("grub2/grubenv", "# GRUB Environment Block\nsaved_entry=medium-live\n"+strings.Repeat("#", 960))
 	default: // the unlocked root
@@ -550,6 +557,30 @@ func TestRealInstallFixups(t *testing.T) {
 	}
 	if !strings.Contains(cmds, "--tpm2-device=auto") {
 		t.Error("repart was not asked for the TPM2 seal")
+	}
+}
+
+// TestRealInstallAddsRootKarg: a boot entry with no root= gets the new UUID
+// of the filesystem inside the unlocked root volume.
+func TestRealInstallAddsRootKarg(t *testing.T) {
+	fx := newInstallFixture(t, false)
+	fx.cmd.noRootKarg = true
+	entry := ""
+	fx.cmd.hook = func(ctx context.Context, name string, args []string, o CmdOpts) ([]byte, error, bool) {
+		if name == "umount" && entry == "" {
+			base := filepath.Dir(args[len(args)-1])
+			if b, err := os.ReadFile(filepath.Join(base, "boot/loader/entries/ostree-1.conf")); err == nil {
+				entry = string(b)
+			}
+		}
+		return nil, nil, false
+	}
+	plan := fixturePlan(Encryption{Type: "luks_passphrase", Passphrase: ptr(Secret("pass phrase 1"))})
+	if err := fx.real.Install(context.Background(), plan, &recReporter{}); err != nil {
+		t.Fatalf("Install: %v\n%s", err, fx.cmd.normalized())
+	}
+	if !strings.Contains(entry, " root=UUID=root-NEW") || strings.Count(entry, "root=") != 1 {
+		t.Errorf("entry = %q: want one root=UUID=root-NEW", entry)
 	}
 }
 
