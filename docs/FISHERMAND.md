@@ -306,7 +306,7 @@ The wire has no offline-media field: the medium is the install source.
 | Step | What it does |
 |---|---|
 | `validate_device` | The target is a whole, unmounted disk, not the medium, and large enough. |
-| `partition` | `systemd-repart` writes the GPT and copies each medium partition with `CopyBlocks=`. The root lands in LUKS2 (`key-file+tpm2` on PCR 7 for the TPM2 types, else `key-file`). The bytes move here, so this step takes most of the time. |
+| `partition` | `systemd-repart` writes the GPT and copies each medium partition with `CopyBlocks=`. The root lands in LUKS2 (`key-file+tpm2` on PCR 7 for the TPM2 types, else `key-file`). The bytes move here, so this step takes most of the time. Its progress follows the copy (10 to 95 %), from repart's stderr or its `sd_notify` messages, weighed by partition size. If repart fails, the end of its debug log goes to the journal, not to the `failed` event. |
 | `luks` | The user's passphrase replaces the install key's keyslot. |
 | `tpm2_enroll` | Checks that repart sealed the TPM2 token. |
 | `mount` | Opens the root, gives each copied filesystem a new UUID (vfat, ext4, btrfs, xfs), then mounts root, /boot and the ESP. A btrfs seed flag is cleared. |

@@ -10,8 +10,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tuna-os/fisherman/internal/crypt"
@@ -365,8 +368,10 @@ func (c *installRun) partition(ctx context.Context) error {
 	}
 	args = append(args, disk)
 	c.rep.Progress(StepPartition, 10, "Copying the installer image")
-	out, err := c.runCmd(ctx, CmdOpts{}, "systemd-repart", args...)
+	cp := c.newCopyProgress()
+	out, err := c.runCmd(ctx, CmdOpts{OnStderr: cp.onStderr, OnNotify: cp.onNotify, Env: repartEnv}, "systemd-repart", args...)
 	if err != nil {
+		c.logStderr("systemd-repart", err)
 		return c.stepFail(err, ReasonRepartError, ActionRetry, "systemd-repart failed")
 	}
 	var created []reparted
@@ -379,6 +384,149 @@ func (c *installRun) partition(ctx context.Context) error {
 	}
 	c.rep.Progress(StepPartition, 100, "")
 	return nil
+}
+
+// repartEnv makes systemd-repart say what it does, on its stderr. The
+// failed event carries only the last line, and on Snapper (tunaOS#5593) that
+// was "Informing kernel about changed partitions..." with no reason after
+// it; the lines before a failure go to the journal (logStderr). The target
+// is explicit: a program with no controlling terminal reads
+// systemd.log_target= from the kernel command line, which could send the
+// lines to the kernel log instead.
+var repartEnv = []string{"SYSTEMD_LOG_LEVEL=debug", "SYSTEMD_LOG_TARGET=console"}
+
+// logStderr writes the last lines a failed program printed to fishermand's
+// journal at warning level, one record per line, so the reason a one-line
+// message leaves out is on record. Nothing for a Quiet command: CmdError.Log
+// is empty then.
+func (c *installRun) logStderr(name string, err error) {
+	var ce *CmdError
+	if !errors.As(err, &ce) || ce.Log == "" {
+		return
+	}
+	log := c.r.logger()
+	lines := strings.Split(ce.Log, "\n")
+	log.Warn(name+" failed; its last stderr lines follow", "step", c.step, "exit", ce.Err.Error(), "lines", len(lines))
+	for _, l := range lines {
+		log.Warn(name+" stderr", "line", l)
+	}
+}
+
+// repartCopyRe matches the progress line of a block copy:
+// "/dev/sda3 → /run/.../03-copy.conf 1.2G/14.8G  8%". systemd 263 puts the
+// throughput between the sizes and the percentage ("1.2G/14.8G 120M/s  8%").
+var repartCopyRe = regexp.MustCompile(`^.* → (\S+) \d+(\.\d+)?[KMGT]?/\d+(\.\d+)?[KMGT]?(\s+\S+/s)?\s+(\d+)%\s*$`)
+
+// copyProgress turns systemd-repart's copy percentages into progress of
+// the partition step: the copy takes 10 to 95 % of it. The partitions are
+// copied one after the other and the percentage restarts for each, so the
+// share is weighed by the size of the medium partition each definition
+// mirrors: the small ESP and /boot must not fill the bar before the root
+// starts. Only a higher value is sent.
+//
+// Two sources carry the percentages, and the first one heard wins:
+//   - stderr lines, which repart draws only when stdout AND stderr are
+//     terminals (systemd 257 of the EL10 base prints them to a pipe, the
+//     upstream 263 of the medium's pinned tools does not: the bar stayed at
+//     its first value for the whole copy, runs 46185991965 and 46189487282);
+//   - sd_notify datagrams (X_SYSTEMD_PHASE_PROGRESS=N, with
+//     X_SYSTEMD_PHASE=copying-partition) on the NOTIFY_SOCKET the command
+//     runner gives repart. They name no partition, so the partitions are
+//     counted in definition order: a percentage below the last one starts
+//     the next partition.
+type copyProgress struct {
+	c     *installRun
+	mu    sync.Mutex
+	order []string           // definition file names, in the order repart copies
+	size  map[string]float64 // bytes of the medium partition each one mirrors
+	total float64
+	done  map[string]float64 // fraction of each partition copied
+	last  int                // last percentage sent for the step
+	src   string             // "stderr" or "notify": the first source heard
+	idx   int                // partition the notify percentages belong to
+	prev  int                // last notify percentage
+}
+
+func (c *installRun) newCopyProgress() *copyProgress {
+	p := &copyProgress{c: c, size: map[string]float64{}, done: map[string]float64{}, last: -1, idx: -1, prev: -1}
+	for _, d := range c.defs {
+		sz := float64(c.partitionOf(d).SizeBytes)
+		p.order = append(p.order, d.FileName)
+		p.size[d.FileName] = sz
+		p.total += sz
+	}
+	sort.Strings(p.order)
+	return p
+}
+
+// apply records that file is n percent copied and sends the step's progress.
+func (p *copyProgress) apply(file string, n int) {
+	if p.total <= 0 {
+		return
+	}
+	p.done[file] = float64(n) / 100
+	var copied float64
+	for f, frac := range p.done {
+		copied += p.size[f] * frac
+	}
+	// The reporter clamps only the overall value; the step's own percentage
+	// (io.systemd.SysInstall) must not run back either.
+	pct := 10 + int(copied/p.total*85)
+	if pct <= p.last {
+		return
+	}
+	p.last = pct
+	p.c.rep.Progress(StepPartition, pct, "")
+}
+
+func (p *copyProgress) onStderr(line string) {
+	m := repartCopyRe.FindStringSubmatch(line)
+	if m == nil {
+		return
+	}
+	n, err := strconv.Atoi(m[5])
+	if err != nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.src == "notify" {
+		return
+	}
+	p.src = "stderr"
+	p.apply(filepath.Base(m[1]), n)
+}
+
+// onNotify reads one sd_notify datagram of repart.
+func (p *copyProgress) onNotify(msg string) {
+	copying, pct := false, -1
+	for _, line := range strings.Split(msg, "\n") {
+		switch k, v, _ := strings.Cut(line, "="); k {
+		case "X_SYSTEMD_PHASE":
+			copying = v == "copying-partition"
+		case "X_SYSTEMD_PHASE_PROGRESS":
+			if n, err := strconv.Atoi(v); err == nil {
+				pct = n
+			}
+		}
+	}
+	if !copying || pct < 0 || pct > 100 || len(p.order) == 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.src == "stderr" {
+		return
+	}
+	p.src = "notify"
+	switch {
+	case p.idx < 0:
+		p.idx = 0
+	case pct < p.prev && p.idx < len(p.order)-1:
+		p.idx++
+	}
+	p.prev = pct
+	p.apply(p.order[p.idx], pct)
 }
 
 // assignPartitions maps the partitions repart created to their roles by the
