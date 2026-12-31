@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -201,6 +202,10 @@ type Options struct {
 	// instead of inside a podman container (see useDirectForLocalSource).
 	// BuildBootcArgs then passes SourceImgref as --source-imgref.
 	directLocalSource bool
+	// ShimSourceDir, when set, receives the source image's Secure Boot shim
+	// files after an install that ran in the image's container (#617). A
+	// direct install runs from the root that already holds them.
+	ShimSourceDir string
 }
 
 // scratchDir returns the host-side scratch directory from opts, falling back
@@ -405,6 +410,12 @@ func appendImageStoreArgs(podmanArgs []string, scratch string, opts Options) ([]
 // If opts.SourceImgref is empty (live-ISO mode), bootc is called directly —
 // bootc auto-detects the running container image as the install source.
 func BootcInstall(opts Options) error {
+	if opts.ShimSourceDir != "" {
+		// Never leave an earlier install's copy to be read.
+		if err := os.RemoveAll(opts.ShimSourceDir); err != nil {
+			return fmt.Errorf("%w: %v", ErrShimSource, err)
+		}
+	}
 	if runsInSourceContainer(opts) {
 		return bootcViaContainer(opts)
 	}
@@ -717,6 +728,9 @@ func bootcViaContainer(opts Options) error {
 		}
 	}
 
+	// The store to run the source image from, for a second run of it.
+	storeArgs := slices.Clone(podmanArgs)
+
 	podmanArgs = append(podmanArgs,
 		"run", "--rm",
 		"--privileged",
@@ -806,25 +820,41 @@ func bootcViaContainer(opts Options) error {
 	podmanArgs = append(podmanArgs, "bootc")
 	podmanArgs = append(podmanArgs, bootcArgs...)
 
-	var tmpEnv []string
-	cmdName, cmdArgs := "podman", podmanArgs
-	if useOciLayout {
-		// Podman imports OCI blobs before the container's scratch bind exists.
-		// containers/image can use /var/tmp regardless of TMPDIR.
-		var restoreVarTmp func()
-		cmdName, cmdArgs, restoreVarTmp = scopeVarTmp(scratch, cmdName, cmdArgs)
-		defer restoreVarTmp()
-		tmpEnv = []string{"TMPDIR=" + scratch}
-	}
-	name, args := runner.HostArgsWithEnv(cmdName, cmdArgs, tmpEnv)
-	fmt.Fprintf(os.Stdout, "+ %s %s\n", name, strings.Join(args, " "))
+	run := func(args []string) error {
+		var tmpEnv []string
+		cmdName, cmdArgs := "podman", args
+		if useOciLayout {
+			// Podman imports OCI blobs before the container's scratch bind
+			// exists. containers/image can use /var/tmp regardless of TMPDIR.
+			var restoreVarTmp func()
+			cmdName, cmdArgs, restoreVarTmp = scopeVarTmp(scratch, cmdName, cmdArgs)
+			defer restoreVarTmp()
+			tmpEnv = []string{"TMPDIR=" + scratch}
+		}
+		name, args := runner.HostArgsWithEnv(cmdName, cmdArgs, tmpEnv)
+		fmt.Fprintf(os.Stdout, "+ %s %s\n", name, strings.Join(args, " "))
 
-	cmd := CommandFn(name, args...)
-	if len(tmpEnv) != 0 {
-		cmd.Env = append(os.Environ(), tmpEnv...)
+		cmd := CommandFn(name, args...)
+		if len(tmpEnv) != 0 {
+			cmd.Env = append(os.Environ(), tmpEnv...)
+		}
+		return runWithSubsteps(cmd)
 	}
-	if err := runWithSubsteps(cmd); err != nil {
+	if err := run(podmanArgs); err != nil {
 		return fmt.Errorf("bootc install to-filesystem (via container): %w", err)
+	}
+	if opts.ShimSourceDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(opts.ShimSourceDir, 0o755); err != nil {
+		return fmt.Errorf("%w: %v", ErrShimSource, err)
+	}
+	if err := run(append(storeArgs,
+		"run", "--rm", "--network", "none", "--security-opt", "label=disable",
+		"-v", opts.ShimSourceDir+":/fisherman-shim",
+		"--entrypoint", "/bin/sh", podmanImageRef,
+		"-c", shimSourceScript, "sh", "", "/fisherman-shim")); err != nil {
+		return fmt.Errorf("%w: %w", ErrShimSource, err)
 	}
 	return nil
 }

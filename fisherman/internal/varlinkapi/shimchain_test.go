@@ -4,11 +4,20 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	fsinstall "github.com/tuna-os/fisherman/internal/install"
 )
+
+// efiArch is the architecture part of this host's EFI file names.
+func efiArch() string {
+	if runtime.GOARCH == "arm64" {
+		return "aa64"
+	}
+	return "x64"
+}
 
 // bootloaderRun is an installRun at the bootloader step, with a copied ESP
 // that holds espFile and a medium that ships a distro shim.
@@ -17,8 +26,8 @@ func bootloaderRun(t *testing.T, espFile string) (*installRun, *installFixture, 
 	fx := newInstallFixture(t, false)
 	image := t.TempDir()
 	for p, body := range map[string]string{
-		filepath.Join(fsinstall.DistroShimDir, "shimx64.efi.signed"):         "shim",
-		filepath.Join(fsinstall.DistroShimDir, "systemd-bootx64.efi.signed"): "signed-sdboot",
+		filepath.Join(fsinstall.DistroShimDir, "shim"+efiArch()+".efi.signed"):         "shim",
+		filepath.Join(fsinstall.DistroShimDir, "systemd-boot"+efiArch()+".efi.signed"): "signed-sdboot",
 	} {
 		writeTree(t, filepath.Join(image, p), body)
 	}
@@ -40,14 +49,15 @@ func writeTree(t *testing.T, path, body string) {
 }
 
 func TestBootloaderInstallsShimOnSystemdBootTarget(t *testing.T) {
-	c, fx, efi := bootloaderRun(t, "EFI/systemd/systemd-bootx64.efi")
+	c, fx, efi := bootloaderRun(t, "EFI/systemd/systemd-boot"+efiArch()+".efi")
+	fallback := "BOOT" + strings.ToUpper(efiArch()) + ".EFI"
 	if err := c.bootloader(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := readFile(t, filepath.Join(efi, "EFI/BOOT/BOOTX64.EFI")); got != "shim" {
-		t.Errorf("BOOTX64.EFI = %q", got)
+	if got := readFile(t, filepath.Join(efi, "EFI/BOOT", fallback)); got != "shim" {
+		t.Errorf("%s = %q", fallback, got)
 	}
-	if got := fx.cmd.normalized(); !strings.Contains(got, "efibootmgr") || !strings.Contains(got, `\EFI\BOOT\BOOTX64.EFI`) {
+	if got := fx.cmd.normalized(); !strings.Contains(got, "efibootmgr") || !strings.Contains(got, `\EFI\BOOT\`+fallback) {
 		t.Errorf("no firmware entry for shim:\n%s", got)
 	}
 }
@@ -64,7 +74,7 @@ func TestBootloaderLeavesGrubTargetAlone(t *testing.T) {
 }
 
 func TestBootloaderShimCopyFailureStopsTheInstall(t *testing.T) {
-	c, _, _ := bootloaderRun(t, "EFI/BOOT/BOOTX64.EFI/in-the-way")
+	c, _, _ := bootloaderRun(t, "EFI/BOOT/BOOT"+strings.ToUpper(efiArch())+".EFI/in-the-way")
 	writeTree(t, filepath.Join(c.mnt("efi"), "loader/entries/a.conf"), "title a\n")
 	err := c.bootloader(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "shim") {

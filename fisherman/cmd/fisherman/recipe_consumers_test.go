@@ -252,6 +252,7 @@ var optionsSources = map[string]string{
 	"RunInSourceContainer":  "later: reuseInstallOptions sets it for a sourceReuse install",
 	"directLocalSource":     "later: install.BootcInstall sets it for a local containers-storage source",
 	"SourceRoot":            "later: installPhase sets it from the pre-flight's establishSourceRoot (#363)",
+	"ShimSourceDir":         "later: installPhase sets it for a systemd-boot install (#617)",
 }
 
 func TestBootcOptionsProjection(t *testing.T) {

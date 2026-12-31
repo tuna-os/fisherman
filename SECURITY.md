@@ -156,16 +156,18 @@ refuses with Secure Boot on. When the source image ships a shim under
 copies shim to `EFI/BOOT/BOOTX64.EFI`, puts systemd-boot beside it as
 `grubx64.efi` (`grub.efi` on openSUSE), and adds a firmware boot entry for
 shim. It enrols no key and adds no certificate or `loader/keys`. A failed copy
-ends the install. The CLI reads the files from an ostree deployment, or from
-the running system when that system is the source; a composefs install from
-another image gets no shim. Later updates of shim on the installed system are
-not covered. No VM run with Secure Boot enforced has qualified this path yet.
+ends the install. The CLI reads the files from an ostree deployment; for a
+composefs install, from the source image (a second, networkless run of its
+container, which needs `/bin/sh` and ends the install if it fails); or from the
+running system when the recipe names no source.
+Later updates of shim on the installed system are not covered. No VM run with Secure Boot enforced has qualified this path yet.
 Tests: [`shimchain_test.go`](fisherman/internal/install/shimchain_test.go).
 
 ### What fisherman does not do
 
 - It does not stage MokManager, and it takes no shim from image metadata. The
-  one shim it places is described below.
+  one shim it places is described in
+  [The distro shim on a systemd-boot target](#the-distro-shim-on-a-systemd-boot-target).
 - It does not enrol or import MOK keys.
 - It does not change PK, KEK, db or dbx, or any other firmware setting.
 - It does not read or act on secure-install metadata that an image declares.

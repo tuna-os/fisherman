@@ -24,6 +24,21 @@ import (
 // path tunaOS plans for tuna-os/tunaOS#4955.
 const DistroShimDir = "/usr/lib/tunaos/secure-boot/distro"
 
+// ErrShimSource: the source image's shim files could not be copied out of it.
+var ErrShimSource = errors.New("reading the source image's Secure Boot shim")
+
+// shimSourceScript runs in the source image's container. It copies the files
+// InstallShimChain reads from the image root $1 into the directory $2,
+// following symlinks, and nothing from an image without a distro shim.
+const shimSourceScript = `set -e
+[ -d "$1` + DistroShimDir + `" ] || exit 0
+for p in ` + DistroShimDir + ` /usr/lib/systemd/boot/efi /etc/os-release /usr/lib/os-release; do
+	[ -e "$1$p" ] || continue
+	mkdir -p "$2$(dirname "$p")"
+	cp -rL "$1$p" "$2$p"
+done
+`
+
 // InstallShimChain puts the shim chain of the first image root that has one
 // on the ESP at efiDir. It returns the loader path for a firmware boot entry
 // and the image root used. Both are empty, and the ESP is unchanged, when no
@@ -33,7 +48,8 @@ func InstallShimChain(efiDir string, imageRoots []string) (loader, root string, 
 }
 
 // DeploymentRoots returns the ostree deployment trees of an installed target:
-// the files of the source image. A composefs target has none.
+// the files of the source image. A composefs target has none; its shim files
+// are copied out of the source image (Options.ShimSourceDir).
 func DeploymentRoots(targetMount string) []string {
 	var roots []string
 	for _, ostree := range []string{"ostree", "sysroot/ostree"} {

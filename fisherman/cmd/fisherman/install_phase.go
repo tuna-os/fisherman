@@ -1,8 +1,10 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/tuna-os/fisherman/internal/disk"
@@ -63,7 +65,7 @@ type installOps struct {
 	checkReused        func(target string, res *reuse.Result) (string, *recipe.Problem)
 	ensureSystemdBoot  func(target string) error
 	ensureGrubFallback func(target, distro string) error
-	shimChain          func(r *recipe.Recipe, target string, sourceIsHost bool) error
+	shimChain          func(r *recipe.Recipe, target, imageCopy string, sourceIsHost bool) error
 	partTypeRewrite    func(dev string, n int, want string) (bool, string)
 	unmountPartition   func(dev string, n int) error
 	setPartitionType   func(dev string, n int, typ string) error
@@ -194,7 +196,15 @@ func installPhase(r *recipe.Recipe, seq *stepSequencer, in installInput, ops ins
 			opts.KernelArguments = append(opts.KernelArguments, post.LuksKarg(in.disk.luksUUID))
 		}
 	}
+	if !r.IsManualLayout() && r.UsesSystemdBoot() && r.UsesComposeFs() {
+		// The source image's shim files, for the shim step below (#617). An
+		// ostree deployment holds them itself.
+		opts.ShimSourceDir = filepath.Join(scratchDir, "shim-source")
+	}
 	if err := ops.bootcInstall(opts); err != nil {
+		if errors.Is(err, install.ErrShimSource) {
+			return res, phaseFail(progress.FailureBootloaderFailed, "installing the Secure Boot shim: %v", err)
+		}
 		if hint := layoutHint(r, err); hint != "" {
 			return res, phaseFail(bootcFailureCode(err), "bootc install: %v\n  hint: %s", err, hint)
 		}
@@ -226,12 +236,10 @@ func installPhase(r *recipe.Recipe, seq *stepSequencer, in installInput, ops ins
 	}
 
 	// Secure Boot: bootc puts only systemd-boot on the ESP. An image with a
-	// distro-signed shim gets it in front (#617). The image is the running
-	// system when the recipe names none, or when the probe established it.
+	// distro-signed shim gets it in front (#617). With no source reference
+	// bootc installed the running system, so its files are the image's.
 	if !r.IsManualLayout() && r.UsesSystemdBoot() {
-		sourceIsHost := in.sourceRoot.Established ||
-			(r.Image == "" && in.mediaInput == nil && in.reused == nil)
-		if err := ops.shimChain(r, activeTargetMount, sourceIsHost); err != nil {
+		if err := ops.shimChain(r, activeTargetMount, opts.ShimSourceDir, opts.SourceImgref == ""); err != nil {
 			return res, phaseFail(progress.FailureBootloaderFailed, "installing the Secure Boot shim: %v", err)
 		}
 	}

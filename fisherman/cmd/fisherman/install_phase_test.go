@@ -60,8 +60,8 @@ func (p *installRecorder) ops() installOps {
 		},
 		ensureSystemdBoot:  func(target string) error { return p.rec("ensureSystemdBoot %s", target) },
 		ensureGrubFallback: func(target, distro string) error { return p.rec("ensureGrubFallback %s %q", target, distro) },
-		shimChain: func(_ *recipe.Recipe, target string, sourceIsHost bool) error {
-			return p.rec("shimChain %s source-is-host=%v", target, sourceIsHost)
+		shimChain: func(_ *recipe.Recipe, target, imageCopy string, sourceIsHost bool) error {
+			return p.rec("shimChain %s image-copy=%s source-is-host=%v", target, imageCopy, sourceIsHost)
 		},
 		partTypeRewrite: func(dev string, n int, want string) (bool, string) {
 			p.log = append(p.log, fmt.Sprintf("partTypeRewrite %s %d", dev, n))
@@ -168,7 +168,7 @@ var installPhaseGolden = map[string][]string{
 		"step 5/8 Installing OS [install_os] 1+87",
 		btrfsBootc,
 		"ensureSystemdBoot /mnt/fisherman-target",
-		"shimChain /mnt/fisherman-target source-is-host=false",
+		"shimChain /mnt/fisherman-target image-copy=/var/fisherman-tmp/shim-source source-is-host=false",
 		"partTypeRewrite /dev/sda 2",
 		"info Root partition already tagged for systemd GPT auto-discovery (" + disk.LinuxRootPartType() + ")",
 	},
@@ -179,7 +179,7 @@ var installPhaseGolden = map[string][]string{
 		"step 6/9 Installing OS [install_os] 2+86",
 		btrfsBootc,
 		"ensureSystemdBoot /mnt/fisherman-target",
-		"shimChain /mnt/fisherman-target source-is-host=false",
+		"shimChain /mnt/fisherman-target image-copy=/var/fisherman-tmp/shim-source source-is-host=false",
 	},
 	"manual": {
 		"varIsSpaceConstrained",

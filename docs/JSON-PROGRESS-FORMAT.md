@@ -325,7 +325,7 @@ older fisherman, shows `message` and decides on the exit status.
 | `user_failed` | creating the user |
 | `luks_boot_args_failed` | writing the LUKS kernel arguments |
 | `root_flags_failed` | writing the root's mount options (`rootflags=`) into the boot entries |
-| `bootloader_failed` | copying the Secure Boot shim chain to the ESP |
+| `bootloader_failed` | reading the Secure Boot shim from the source image, or copying the shim chain to the ESP |
 | `finalize_failed` | finalizing the target filesystem |
 
 A code tells which part failed. It does not say that another attempt is safe:
