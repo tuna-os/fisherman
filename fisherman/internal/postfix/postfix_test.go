@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -324,6 +325,16 @@ func TestRemoveMediumExtras(t *testing.T) {
 	if len(gone) != 3 {
 		t.Errorf("removed %v, want the live dir and two sysexts", gone)
 	}
+	// paths under root are reported relative to it; the ESP is outside it here
+	for _, want := range []string{
+		filepath.Join(efi, "EFI", "tunaos-live"),
+		"ostree/deploy/default/var/lib/extensions/medium-sysinstall.raw",
+		"state/os/default/var/lib/extensions/medium-sysinstall.raw",
+	} {
+		if !slices.Contains(gone, want) {
+			t.Errorf("removed %v, want it to list %s", gone, want)
+		}
+	}
 	for _, p := range []string{
 		filepath.Join(efi, "EFI", "tunaos-live"),
 		filepath.Join(root, "ostree/deploy/default/var/lib/extensions/medium-sysinstall.raw"),
@@ -418,5 +429,67 @@ func TestEnsureLUKSOptsAddsRootWhenAbsent(t *testing.T) {
 	}
 	if c, _ := os.ReadFile(late); !strings.Contains(string(c), "root=UUID="+root) || strings.Count(string(c), "rd.luks.uuid=") != 1 {
 		t.Errorf("late entry:\n%s", c)
+	}
+}
+
+// A leftover entry that still boots live must be refused and named, both when
+// called directly and through Apply with the tunaOS medium's argument.
+func TestRemoveLiveEntryRefusesLeftover(t *testing.T) {
+	dir := t.TempDir()
+	leftover := filepath.Join(dir, "leftover.conf")
+	if err := os.WriteFile(leftover, []byte("options rw "+LiveKarg+" quiet\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := RemoveLiveEntry(dir, LiveEntry, LiveKarg)
+	if err == nil || !strings.Contains(err.Error(), leftover) {
+		t.Errorf("err = %v, want a refusal naming %s", err, leftover)
+	}
+}
+
+func TestApplyRefusesLeftoverMediumKarg(t *testing.T) {
+	root := copyTree(t, "systemd")
+	leftover := filepath.Join(root, "efi", "loader", "entries", "leftover.conf")
+	if err := os.WriteFile(leftover, []byte("options rw "+MediumLiveKarg+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Apply(context.Background(), Options{
+		Target:    mountTree(root, "systemd"),
+		LUKSUUID:  luks,
+		LiveEntry: MediumLiveEntry,
+		LiveKarg:  MediumLiveKarg,
+	}, (&fakeRunner{}).Run)
+	if err == nil || !strings.Contains(err.Error(), MediumLiveKarg) || !strings.Contains(err.Error(), leftover) {
+		t.Errorf("err = %v, want a refusal of %s naming %s", err, MediumLiveKarg, leftover)
+	}
+}
+
+func TestApplyReportsTargetRelativePaths(t *testing.T) {
+	root := copyTree(t, "grub")
+	rep, err := Apply(context.Background(), Options{
+		Target:   mountTree(root, "grub"),
+		UUIDMap:  uuidMap(),
+		LUKSUUID: luks,
+	}, (&fakeRunner{}).Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const deploy = "ostree/deploy/fedora/deploy/abc123.0/etc/"
+	for _, c := range []struct {
+		name string
+		got  []string
+		want string
+	}{
+		{"Rewrote", rep.Rewrote, deploy + "fstab"},
+		{"Entries", rep.Entries, "boot/loader/entries/ostree-1-grub.conf"},
+		{"Crypttabs", rep.Crypttabs, deploy + "crypttab"},
+	} {
+		if !slices.Contains(c.got, c.want) {
+			t.Errorf("%s = %v, want it to list %s", c.name, c.got, c.want)
+		}
+		for _, p := range c.got {
+			if filepath.IsAbs(p) {
+				t.Errorf("%s lists an absolute path: %s", c.name, p)
+			}
+		}
 	}
 }
