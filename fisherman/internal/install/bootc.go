@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -1377,11 +1376,8 @@ func pullImageOnce(image string, layerCount int, root, runRoot, storageDriver st
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scanner := bufio.NewScanner(pr)
-		scanner.Buffer(make([]byte, 0, 256*1024), 256*1024)
 		layersDone := 0
-		for scanner.Scan() {
-			line := scanner.Text()
+		forEachLine(pr, func(line string) {
 			fmt.Fprintln(os.Stdout, line)
 			lower := strings.ToLower(line)
 
@@ -1398,7 +1394,7 @@ func pullImageOnce(image string, layerCount int, root, runRoot, storageDriver st
 			} else if strings.Contains(lower, "writing manifest") {
 				progress.Substep("Pulling image: writing manifest")
 			}
-		}
+		})
 	}()
 
 	err := cmd.Wait()
@@ -1812,12 +1808,8 @@ func runWithSubsteps(cmd *exec.Cmd) error {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scanner := bufio.NewScanner(pr)
-		// Increase buffer for long ostree/podman lines.
-		scanner.Buffer(make([]byte, 0, 256*1024), 256*1024)
 		lastSubstep := ""
-		for scanner.Scan() {
-			line := scanner.Text()
+		forEachLine(pr, func(line string) {
 			// Always relay the raw line to the VTE terminal.
 			fmt.Fprintln(os.Stdout, line)
 			// Keep a rolling tail, skipping pure progress noise so the
@@ -1826,7 +1818,7 @@ func runWithSubsteps(cmd *exec.Cmd) error {
 				if len(tail) == tailN {
 					tail = tail[1:]
 				}
-				tail = append(tail, line)
+				tail = append(tail, tailLine(line))
 			}
 			if strings.Contains(line, "grub2-install: ") || strings.Contains(line, "grub-install: ") {
 				grubCause = append(grubCause, line)
@@ -1839,7 +1831,7 @@ func runWithSubsteps(cmd *exec.Cmd) error {
 				lastSubstep = sub
 				progress.Substep(sub)
 			}
-		}
+		})
 	}()
 
 	err := cmd.Wait()
