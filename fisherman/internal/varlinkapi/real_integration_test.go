@@ -362,7 +362,7 @@ func TestIntegrationInstallEndToEnd(t *testing.T) {
 	dep := "root/ostree/deploy/default/deploy/abc.0/"
 	entry := rd("boot/loader/entries/ostree-1.conf")
 	if !strings.Contains(entry, "root=UUID="+newRoot) || strings.Contains(entry, oldRoot) ||
-		!strings.Contains(entry, "rd.luks.uuid="+luksUUID) || !strings.Contains(entry, "rd.luks.options="+luksUUID+"=discard") {
+		!strings.Contains(entry, "rd.luks.name="+luksUUID+"=root") || !strings.Contains(entry, "rd.luks.options="+luksUUID+"=discard") {
 		t.Errorf("boot entry:\n%s", entry)
 	}
 	if exists("boot/loader/entries/medium-live.conf") {
@@ -377,7 +377,7 @@ func TestIntegrationInstallEndToEnd(t *testing.T) {
 	if grub := rd("efi/EFI/fedora/grub.cfg"); strings.Contains(grub, oldBoot) || !strings.Contains(grub, newBoot) {
 		t.Errorf("grub.cfg:\n%s", grub)
 	}
-	if got, want := strings.TrimSpace(rd(dep+"etc/crypttab")), fmt.Sprintf("luks-%s UUID=%s none discard", luksUUID, luksUUID); got != want {
+	if got, want := strings.TrimSpace(rd(dep+"etc/crypttab")), fmt.Sprintf("root UUID=%s none discard", luksUUID); got != want {
 		t.Errorf("crypttab = %q, want %q", got, want)
 	}
 	if exists("efi/EFI/tunaos-live") {

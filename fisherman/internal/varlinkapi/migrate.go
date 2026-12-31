@@ -462,7 +462,7 @@ func (c *installRun) configureLive(ctx context.Context) error {
 }
 
 // liveFixups is the post_fixups step. medium-migrate-finish did the boot
-// entries, the UUIDs and rd.luks.uuid, the volume already has its full size,
+// entries, the UUIDs and rd.luks.name, the volume already has its full size,
 // and the UUID of a mounted file system never changes. What is left is the
 // medium's system extension; the running system keeps its open copy.
 func (c *installRun) liveFixups(context.Context) error {
