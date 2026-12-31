@@ -60,8 +60,9 @@ const cleanupTimeout = 3 * time.Minute
 //
 // On a failure or a cancel the cleanup step unmounts and closes everything it
 // opened, on a context that survives the cancel, and the original error is
-// returned: an *InstallError, or ctx.Err() for a cancel. The disk is left as
-// the failed step left it; no step undoes a partition write.
+// returned: an *InstallError, or ctx.Err() for a cancel. An erased disk is
+// left as the failed step left it. A shared disk loses the partitions this
+// install made, so that a second try has the free space again.
 //
 // Secrets: the passphrase travels on stdin or in a pipe and never reaches an
 // argument list, a log or an error message.
@@ -125,8 +126,11 @@ type installRun struct {
 	deployments []string
 	report      postfix.Report
 	finalized   bool
-	uuidMap     map[string]string // old filesystem UUID to new
-	rootUUID    string            // the root filesystem's new UUID, for root=UUID= on the boot entries
+	// before is where the partitions of a shared disk started when the
+	// install began. Nil: erase, no table, or not read yet.
+	before   map[uint64]bool
+	uuidMap  map[string]string // old filesystem UUID to new
+	rootUUID string            // the root filesystem's new UUID, for root=UUID= on the boot entries
 
 	medium *seedMedium // set: this install moves the running system
 	live   bool        // the move began: the volume belongs to the session
@@ -466,22 +470,69 @@ func (c *installRun) keepDefinitions(ctx context.Context, disk string) ([]repart
 	if err != nil {
 		return nil, ctx.Err() // no table: no partition to keep
 	}
-	// Keep needs only the types, so this reads no more than that.
-	var t struct {
-		PartitionTable struct {
-			Partitions []struct {
-				Type string `json:"type"`
-			} `json:"partitions"`
-		} `json:"partitiontable"`
-	}
+	var t sharedTable
 	if err := json.Unmarshal(out, &t); err != nil {
 		return nil, err
 	}
 	var table repart.Table
+	c.before = map[uint64]bool{}
 	for i, p := range t.PartitionTable.Partitions {
 		table.Partitions = append(table.Partitions, repart.Partition{Index: i + 1, Type: p.Type})
+		c.before[p.Start] = true
 	}
 	return repart.Keep(table, c.defs), nil
+}
+
+// sharedTable is what an install into free space reads of `sfdisk --json`.
+type sharedTable struct {
+	PartitionTable struct {
+		Partitions []struct {
+			Node  string `json:"node"`
+			Type  string `json:"type"`
+			Start uint64 `json:"start"`
+		} `json:"partitions"`
+	} `json:"partitiontable"`
+}
+
+// removeAdded deletes the partitions this install made on a shared disk. A
+// cancel or a failure after the partition step would leave them there, with no
+// free space for a second try: the person could then only erase the disk, and
+// lose the other system. Only a partition that was not there before is deleted.
+func (c *installRun) removeAdded(ctx context.Context) error {
+	disk := c.plan.Disk.Path
+	out, err := c.cmd().Run(ctx, "sfdisk", []string{"--json", disk}, CmdOpts{})
+	if err != nil {
+		return err
+	}
+	var t sharedTable
+	if err := json.Unmarshal(out, &t); err != nil {
+		return err
+	}
+	var numbers []string
+	for _, p := range t.PartitionTable.Partitions {
+		if c.before[p.Start] {
+			continue
+		}
+		number := p.Node[len(strings.TrimRight(p.Node, "0123456789")):]
+		if number == "" {
+			return fmt.Errorf("no partition number in %q", p.Node)
+		}
+		// A signature left behind would show up in the next partition here.
+		if _, err := c.cmd().Run(ctx, "wipefs", []string{"--all", "--force", p.Node}, CmdOpts{}); err != nil {
+			return err
+		}
+		numbers = append(numbers, number)
+	}
+	if len(numbers) == 0 {
+		return nil
+	}
+	// --no-reread: a partition of the other system can be mounted.
+	args := append([]string{"--no-reread", "--delete", disk}, numbers...)
+	if _, err := c.cmd().Run(ctx, "sfdisk", args, CmdOpts{}); err != nil {
+		return err
+	}
+	c.settle(ctx)
+	return nil
 }
 
 // repartEnv makes systemd-repart say what it does, on its stderr. The
@@ -1263,6 +1314,12 @@ func (c *installRun) cleanup(rep Reporter) {
 	}
 	if !c.mapperOpen {
 		c.removeWork()
+	}
+	// A volume that moved the running system belongs to the session.
+	if c.before != nil && !c.mapperOpen && !c.live {
+		if err := c.removeAdded(ctx); err != nil {
+			rep.Warn(StepCleanup, "the new partitions are still on "+c.plan.Disk.Path+": "+err.Error())
+		}
 	}
 	// A failed install leaves nothing to unlock later.
 	c.dropTransientKey()

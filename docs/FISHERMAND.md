@@ -216,8 +216,8 @@ server).
 - An install into free space gives each existing partition whose type the
   medium also has a definition of its own. `systemd-repart` then keeps that
   partition as it is and creates a new one, also beside a Windows ESP or
-  another Linux root. A cancelled or failed install keeps the partitions that
-  it already made.
+  another Linux root. A cancelled or failed install deletes the partitions that
+  it made, and no other one, so that a second try has the free space again.
 - `Run` errors: `ConflictingDiskLabelPresent`, `InsufficientFreeSpace` and
   `DiskTooSmall` when `erase` is false or the disk is too small. A failed
   install returns `io.systemd.System` with an errno (`ENODEV` for a lost
