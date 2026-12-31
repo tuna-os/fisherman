@@ -202,6 +202,15 @@ func TestValidate(t *testing.T) {
 		if ok, errs := validate(t, newEnv(t, "no-tpm"), cfg, true); !ok {
 			t.Fatal(errs)
 		}
+		// Present and empty: the passphrase is set after the install.
+		cfg = map[string]any{"encryption": map[string]any{"type": "luks_passphrase", "passphrase": ""}}
+		if ok, errs := validate(t, newEnv(t, "no-tpm"), cfg, true); !ok {
+			t.Fatal(errs)
+		}
+		cfg = map[string]any{"encryption": map[string]any{"type": "tpm2_luks_passphrase", "passphrase": ""}}
+		if ok, _ := validate(t, newEnv(t, ""), cfg, true); ok {
+			t.Fatal("only luks_passphrase can wait for its passphrase")
+		}
 		cfg = map[string]any{"encryption": map[string]any{"type": "rot13"}}
 		_, errs = validate(t, newEnv(t, ""), cfg, true)
 		if got := strings.Join(codes(errs), ","); got != "encryption.type:encryption_unsupported" {

@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The probe says whether Secure Boot is on** (`system.secure_boot`), so a
   frontend can stop preselecting a TPM unlock with no PIN when it is off
   (tuna-os/ohio#590).
+- **The disk passphrase can be set after the install.** `Install` and
+  `Validate` of fishermand take `luks_passphrase` with a passphrase of `""`.
+  The frontend then enrols it with `io.systemd.CryptEnroll`, as gnome-setup
+  does.
 
 ### 🐛 Fixed
 
