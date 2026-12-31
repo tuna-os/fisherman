@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ✨ Added
 
+- **`SysInstall.Run` seals no TPM key with Secure Boot off.** Such a key would
+  open the disk for anything started on the computer (tuna-os/ohio#590).
 - **The probe says whether Secure Boot is on** (`system.secure_boot`), so a
   frontend can stop preselecting a TPM unlock with no PIN when it is off
   (tuna-os/ohio#590).

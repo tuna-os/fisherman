@@ -122,6 +122,7 @@ func (r Real) Probe(ctx context.Context) (ProbeResult, error) {
 		IntelRST:        rst.result(),
 		Live:            Live{IsLive: live.IsLive || r.cmdlineHas(postfix.MediumLiveKarg)},
 		Eula:            ResolveEULA(),
+		SecureBootOff:   !p.SecureBoot(),
 	}
 	if live.LiveImage != "" {
 		res.Live.LiveImage = ptr(live.LiveImage)

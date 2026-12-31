@@ -3,6 +3,7 @@ package varlinkapi
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -323,6 +324,28 @@ type rustEnrollOutput struct {
 type rustListSlotsOutput struct {
 	Slot *int64  `json:"slot"`
 	Type *string `json:"type"`
+}
+
+// With Secure Boot off a TPM key with no PIN opens the disk for anything
+// started on the computer, so Run seals none (tuna-os/ohio#590). The volume
+// is left as on a machine without a TPM, for gnome-setup's passphrase page.
+func TestCompatRunSealsNothingWithSecureBootOff(t *testing.T) {
+	for scenario, sealed := range map[string]bool{"happy": true, "secure-boot-off": false, "no-tpm": false} {
+		t.Run(scenario, func(t *testing.T) {
+			e := newEnv(t, scenario)
+			frames := e.raw(t, runCall, 0)
+			if frames[len(frames)-1] != `{}` {
+				t.Fatalf("run: %v", frames)
+			}
+			var slots []string
+			for _, s := range e.mock.volumes["/dev/nvme0n1"] {
+				slots = append(slots, s.typ)
+			}
+			if got := slices.Contains(slots, "tpm2"); got != sealed {
+				t.Fatalf("key slots %v: TPM sealed = %v, want %v", slots, got, sealed)
+			}
+		})
+	}
 }
 
 // TestCompatGnomeSetupFlow replays the calls gnome-setup makes after a

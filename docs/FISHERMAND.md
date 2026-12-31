@@ -240,6 +240,7 @@ with commas, for example `no-tpm,existing-data`. `fishermand
 |---|---|
 | `happy` | Empty 477 GiB NVMe disk, TPM 2.0, an 8 GiB USB stick (too small). The default. |
 | `no-tpm` | No usable TPM. The frontend asks for a passphrase. |
+| `secure-boot-off` | Secure Boot is off. `SysInstall.Run` seals nothing to the TPM. |
 | `rst` | Intel RST hides the NVMe disk. `intelRst.detected` is true and the disk is not eligible. |
 | `existing-data` | Windows on the NVMe disk with room to spare, plus a disk with a foreign partition table. |
 | `tight-space` | Like `existing-data`, but free space is below the minimum. |

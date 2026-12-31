@@ -222,9 +222,12 @@ func (s *Service) run(ctx context.Context, c *varlink.Call, w varlink.ReplyWrite
 
 	// gnome-setup replaces the empty password over io.systemd.CryptEnroll
 	// afterwards, so Run encrypts with an empty one (and seals to the TPM
-	// when there is one), like systemd-sysinstall does.
+	// when there is one), like systemd-sysinstall does. With Secure Boot off
+	// the TPM would give the key to anything started on the computer, so the
+	// disk is not sealed and gnome-setup asks for a passphrase, as it does
+	// without a TPM (tuna-os/ohio#590).
 	enc := Encryption{Type: "luks_passphrase", Passphrase: ptr(Secret(""))}
-	if pr.TPM.Usable {
+	if pr.TPM.Usable && !pr.SecureBootOff {
 		enc.Type = "tpm2_luks"
 	}
 	plan := s.planFor(Config{}, *disk)
