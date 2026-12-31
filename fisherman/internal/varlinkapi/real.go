@@ -59,6 +59,9 @@ type Real struct {
 	// NoFirmwareEntry never writes a firmware boot entry. The integration
 	// test sets it: it runs on a host with real NVRAM.
 	NoFirmwareEntry bool
+	// ImageRoot is the root of the running medium, the source of a copy.
+	// Default "/".
+	ImageRoot string
 	// SetFATSerial writes a FAT volume ID. Nil writes the boot sector of the
 	// block device; tests substitute a recorder.
 	SetFATSerial func(dev string, serial uint32) error

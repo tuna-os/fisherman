@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,9 @@ func (p *installRecorder) ops() installOps {
 		},
 		ensureSystemdBoot:  func(target string) error { return p.rec("ensureSystemdBoot %s", target) },
 		ensureGrubFallback: func(target, distro string) error { return p.rec("ensureGrubFallback %s %q", target, distro) },
+		shimChain: func(_ *recipe.Recipe, target, imageCopy string, sourceIsHost bool) error {
+			return p.rec("shimChain %s image-copy=%s source-is-host=%v", target, imageCopy, sourceIsHost)
+		},
 		partTypeRewrite: func(dev string, n int, want string) (bool, string) {
 			p.log = append(p.log, fmt.Sprintf("partTypeRewrite %s %d", dev, n))
 			if p.retag {
@@ -164,6 +168,7 @@ var installPhaseGolden = map[string][]string{
 		"step 5/8 Installing OS [install_os] 1+87",
 		btrfsBootc,
 		"ensureSystemdBoot /mnt/fisherman-target",
+		"shimChain /mnt/fisherman-target image-copy=/var/fisherman-tmp/shim-source source-is-host=false",
 		"partTypeRewrite /dev/sda 2",
 		"info Root partition already tagged for systemd GPT auto-discovery (" + disk.LinuxRootPartType() + ")",
 	},
@@ -174,6 +179,7 @@ var installPhaseGolden = map[string][]string{
 		"step 6/9 Installing OS [install_os] 2+86",
 		btrfsBootc,
 		"ensureSystemdBoot /mnt/fisherman-target",
+		"shimChain /mnt/fisherman-target image-copy=/var/fisherman-tmp/shim-source source-is-host=false",
 	},
 	"manual": {
 		"varIsSpaceConstrained",
@@ -239,7 +245,7 @@ func TestInstallPhaseRetag(t *testing.T) {
 	if _, _, err := p.run(r, in); err != nil {
 		t.Fatal(err)
 	}
-	want := append(append([]string{}, installPhaseGolden["systemd-boot composefs"][:7]...),
+	want := append(append([]string{}, installPhaseGolden["systemd-boot composefs"][:8]...),
 		"info Retagging root partition for systemd GPT auto-discovery",
 		"unmountPartition /dev/sda 1",
 		"unmountPartition /dev/sda 2",
@@ -431,9 +437,21 @@ func TestInstallPhaseFailures(t *testing.T) {
 		if _, _, err := p.run(r, in); err != nil {
 			t.Errorf("%s failing ended the phase: %v", tt.fail, err)
 		}
-		if p.log[len(p.log)-1] != tt.line {
-			t.Errorf("%s failing: last line %q, want %q", tt.fail, p.log[len(p.log)-1], tt.line)
+		if !slices.Contains(p.log, tt.line) {
+			t.Errorf("%s failing: log %q, want the line %q", tt.fail, p.log, tt.line)
 		}
+	}
+}
+
+// A shim that cannot be copied stops the install: Secure Boot would refuse
+// the installed system.
+func TestInstallPhaseShimFailureStops(t *testing.T) {
+	r, in := installVariant(t, "systemd-boot composefs")
+	p := &installRecorder{}
+	p.fail = "shimChain"
+	_, _, err := p.run(r, in)
+	if err == nil || !strings.Contains(err.Error(), "shim") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
