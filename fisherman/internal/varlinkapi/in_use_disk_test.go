@@ -96,3 +96,49 @@ func TestRealInstallCancelDuringOpenClosesTheVolume(t *testing.T) {
 		t.Errorf("the volume was left open:\n%s", fx.cmd.normalized())
 	}
 }
+
+// A cancel or a failure after the partition step removes the new partitions of
+// a shared disk, and no other one, so that a second try has room.
+func TestRealInstallFreeSpaceFailureRemovesOnlyNewPartitions(t *testing.T) {
+	fx := newInstallFixture(t, false)
+	ctx, cancel := context.WithCancel(context.Background())
+	table := func(parts string) []byte {
+		return []byte(`{"partitiontable":{"label":"gpt","sectorsize":512,"firstlba":34,"lastlba":209715166,"partitions":[` +
+			parts + `]}}`)
+	}
+	const old = `{"node":"/dev/fake1p1","type":"EBD0A0A2-B9E5-4433-87C0-68B6B72699C7","start":2048,"size":204800}`
+	made := false
+	var changed []string
+	fx.cmd.hook = func(_ context.Context, name string, args []string, _ CmdOpts) ([]byte, error, bool) {
+		switch {
+		case name == "sfdisk" && args[0] == "--json" && args[len(args)-1] == "/dev/fake1":
+			if !made {
+				return table(old), nil, true
+			}
+			return table(old + `,{"node":"/dev/fake1p2","type":"x","start":206848,"size":204800}` +
+				`,{"node":"/dev/fake1p3","type":"x","start":411648,"size":204800}`), nil, true
+		case name == "systemd-repart":
+			// Killed after it wrote the table: no layout on stdout.
+			made = true
+			cancel()
+			return nil, errors.New("killed"), true
+		case name == "wipefs" || name == "sfdisk" && args[0] != "--json":
+			changed = append(changed, name+" "+strings.Join(args, " "))
+			return nil, nil, true
+		}
+		return nil, nil, false
+	}
+	plan := fixturePlan(Encryption{Type: "luks_passphrase", Passphrase: ptr(Secret("pw 123456"))})
+	plan.Erase = false
+	if err := fx.real.Install(ctx, plan, &recReporter{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Install = %v, want a cancel", err)
+	}
+	want := []string{
+		"wipefs --all --force /dev/fake1p2",
+		"wipefs --all --force /dev/fake1p3",
+		"sfdisk --no-reread --delete /dev/fake1 2 3",
+	}
+	if strings.Join(changed, "; ") != strings.Join(want, "; ") {
+		t.Errorf("cleanup ran %q, want %q", changed, want)
+	}
+}

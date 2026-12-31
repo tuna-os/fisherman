@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it and then failed with "Failed to reread partition table: Device or
   resource busy". It now stops them first, and changes nothing when it
   cannot.
+- **A second try after a cancel or a failure works beside another system.**
+  An install into free space left its partitions behind, so the next one had
+  no free space, and only an erase of the whole disk could go on. fishermand
+  now deletes the partitions that the install made.
 - **An install into free space works beside Windows and another Linux.**
   `systemd-repart` took an existing ESP or root for the new one, so the
   install failed, and an existing Linux root grew over the free space.
