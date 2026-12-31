@@ -22,7 +22,7 @@ outranks anything else on this page.
 
 | Consumer | How it consumes fisherman |
 |---|---|
-| `bootc-installer` (the GNOME, KDE, COSMIC, Niri and XFCE frontends, one monorepo) | Submodule `fisherman/` → `tuna-os/fisherman`, `.gitmodules` branch `prod`; every Flatpak builds fisherman from that submodule. The frontends run the binary with the recipe on stdin. See [`docs/INTEGRATION.md`](docs/INTEGRATION.md). |
+| `bootc-installer` (the GNOME, KDE, COSMIC, Niri and XFCE frontends, one monorepo) | Submodule `fisherman/` → `tuna-os/fisherman`, `.gitmodules` branch `dev`; every Flatpak builds fisherman from that submodule. The frontends run the binary with the recipe on stdin. See [`docs/INTEGRATION.md`](docs/INTEGRATION.md). |
 | `wootc` | Submodule → `tuna-os/fisherman`, pinned commit |
 | `tromso` | Live-ISO install path; builds a patched binary for some test cells |
 | `tunaOS`, `brussels` | Recipe schema and install-path references |
@@ -110,14 +110,15 @@ consumers pin `tuna-os/fisherman` (#303).
 ### D2 — What does a consumer pin? — **partly answered**
 
 `bootc-installer` answered for itself: one gitlink, moved by Renovate, that
-tracks `prod`. [`docs/INTEGRATION.md`](docs/INTEGRATION.md) says to pin a
-release (a tagged commit on `prod`). `wootc` has not moved onto that rule, and
+tracks `dev`. [`docs/INTEGRATION.md`](docs/INTEGRATION.md) says to pin a
+release (a tagged commit on `dev`). `wootc` has not moved onto that rule, and
 #161 has now been absent from it for 81 days (#206).
 
 ### D3 — What is `prod` for? — **RESOLVED**
 
-`prod` is the release branch. `promote.yml` owns it; nobody pushes it by
-hand.
+Nothing. It was a release branch until 2026-12-31. Releases are now tags on
+`dev`, cut by `release.yml`. The measurements above that name `prod` or
+`promote.yml` are from before that.
 
 ### D4 — Downstream product knowledge in core
 

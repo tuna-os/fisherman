@@ -2,7 +2,7 @@ name: Build SSH-enabled Images
 
 on:
   push:
-    branches: [dev, prod]
+    branches: [dev]
     paths:
       - 'scripts/Containerfile.ssh-enable'
       - '.github/workflows/build-ssh-images.yml'

@@ -1,13 +1,12 @@
 name: Cut Release
 
-# The manual path. promote.yml is the normal one -- it cuts a release on
-# its own once dev is green and has soaked. Use this to force a release
-# outside that flow, or to pin an exact version.
+# The manual path. release.yml is the normal one -- it cuts a release on its
+# own once a dev commit is green. Use this to force a release outside that
+# flow, or to pin an exact version.
 #
 # Run it on `dev`. It will:
 #   1. Compute the next semver from the last git tag
-#   2. Create and push the tag (this triggers release-publish.yml)
-#   3. Open a PR from dev → prod with a generated changelog
+#   2. Create and push the tag, and publish it with release-publish.yml
 
 on:
   workflow_dispatch:
@@ -34,12 +33,11 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      pull-requests: write
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag_push_triggers_publish: ${{ steps.token.outputs.is_pat }}
     steps:
-      - uses: actions/checkout@v7.0.1  # zizmor: ignore[artipacked] later steps push the tag with these credentials and open a PR with gh
+      - uses: actions/checkout@v7.0.1  # zizmor: ignore[artipacked] a later step pushes the tag with these credentials
         with:
           fetch-depth: 0
           # Use a PAT so the tag push can trigger release-publish.yml
@@ -87,7 +85,7 @@ jobs:
             fi
             NEXT="v$REQUESTED_VERSION"
           elif [ "$REQUESTED_BUMP" = "auto" ]; then
-            # Same derivation promote.yml uses, so a hand-cut release and an
+            # Same derivation release.yml uses, so a hand-cut release and an
             # automatic one cannot disagree about what the next version is.
             NEXT=$(./scripts/next-version.sh)
           else
@@ -105,52 +103,6 @@ jobs:
 
           echo "Next version: $NEXT"
           echo "version=$NEXT" >> "$GITHUB_OUTPUT"
-          echo "last=$LAST"    >> "$GITHUB_OUTPUT"
-
-      - name: Generate changelog
-        id: changelog
-        env:
-          LAST: ${{ steps.version.outputs.last }}
-          NEXT: ${{ steps.version.outputs.version }}
-        run: |
-          if [ "$LAST" = "v0.0.0" ]; then
-            RANGE="HEAD"
-          else
-            RANGE="${LAST}..HEAD"
-          fi
-
-          COMMITS=$(git log "$RANGE" \
-            --pretty=format:"- %s ([%h](https://github.com/${{ github.repository }}/commit/%H))" \
-            --no-merges)
-
-          # Write to a temp file to avoid quoting issues.
-          #
-          # The merge-method warning is first because it is the one thing a
-          # reviewer has to get right and cannot undo: squashing this PR is
-          # what left prod permanently diverged from dev after #220, so every
-          # later promotion conflicted in files touched on both sides.
-          {
-            echo "> [!IMPORTANT]"
-            echo "> **Merge this with a merge commit. Do not squash and do not rebase.**"
-            echo ">"
-            echo "> A squash replaces dev's commits with one new commit that shares"
-            echo "> no ancestry with them. prod then looks diverged from dev forever,"
-            echo "> even though the content is identical, and every future promotion"
-            echo "> conflicts. That is what #220 did, and untangling it needed a"
-            echo "> hand-resolved merge across 18 files."
-            echo ">"
-            echo "> A merge commit keeps dev's tip as an ancestor of prod, so the"
-            echo "> next promotion is an ordinary fast-forward."
-            echo ""
-            echo "## What's Changed"
-            echo ""
-            echo "$COMMITS"
-            echo ""
-            echo "**Full diff**: https://github.com/${{ github.repository }}/compare/${LAST}...${NEXT}"
-          } > /tmp/changelog.md
-
-          echo "Generated changelog:"
-          cat /tmp/changelog.md
 
       - name: Create and push tag
         env:
@@ -161,20 +113,6 @@ jobs:
           git tag -a "$NEXT" -m "Release $NEXT"
           git push origin "$NEXT"
           echo "✅ Pushed tag $NEXT"
-
-      - name: Open release PR dev → prod
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
-          NEXT: ${{ steps.version.outputs.version }}
-        run: |
-          BODY=$(cat /tmp/changelog.md)
-
-          gh pr create \
-            --base prod \
-            --head dev \
-            --title "Release $NEXT" \
-            --body "$BODY" \
-            --label "release" || echo "PR may already exist or dev is already up to date with prod"
 
   # The tag push above cannot start release-publish.yml when it was made
   # with GITHUB_TOKEN, so call it. Skipped when a PAT did the push, since

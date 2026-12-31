@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Tests for the promote.yml gate (#272).
+"""Tests for the release.yml gate (#272).
 
 Two halves:
 
-- the decision table: scripts/promote-gate.py decide() on run and job
+- the decision table: scripts/release-gate.py decide() on run and job
   shapes recorded from this repository (the 137 refusals of #272 among
   them);
 - the names: GATED_WORKFLOWS, REQUIRED_JOBS and on.workflow_run in
-  promote.yml checked against the workflow files, so that a rename, a path
+  release.yml checked against the workflow files, so that a rename, a path
   filter or a schedule-only trigger cannot make the gate block forever or
   judge a check that must not gate.
 
-No network; run with `python3 tests/test-promote-gate.py`.
+No network; run with `python3 tests/test-release-gate.py`.
 """
 
 import datetime as dt
@@ -25,9 +25,9 @@ import yaml
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
 WORKFLOWS = REPO / ".github" / "workflows"
-PROMOTE = WORKFLOWS / "promote.yml"
+RELEASE = WORKFLOWS / "release.yml"
 
-spec = importlib.util.spec_from_file_location("promote_gate", REPO / "scripts" / "promote-gate.py")
+spec = importlib.util.spec_from_file_location("release_gate", REPO / "scripts" / "release-gate.py")
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
@@ -86,29 +86,29 @@ class Decision(unittest.TestCase):
         for f in fragments:
             self.assertIn(f, got[1])
 
-    def test_all_green_promotes(self):
-        self.assertVerdict(decide(world()), "promote")
+    def test_all_green_releases(self):
+        self.assertVerdict(decide(world()), "release")
 
-    def test_474272b_advisory_red_promotes(self):
+    def test_474272b_advisory_red_releases(self):
         # #272: required green, advisory legs red. Advisory never gates.
         vm = vm_jobs(**{"advisory / arch-bootc-luks": job("advisory / arch-bootc-luks", "failure"),
                         "advisory / arm64 unit tests": job("advisory / arm64 unit tests", "failure")})
-        self.assertVerdict(decide(world(vm=vm)), "promote")
+        self.assertVerdict(decide(world(vm=vm)), "release")
 
-    def test_5a98ec8_scheduled_red_promotes(self):
+    def test_5a98ec8_scheduled_red_releases(self):
         # #272: nightly and SSH image rebuild legs attached to the candidate.
         nightly = {"id": 90, "name": NIGHTLY, "event": "schedule", "status": "completed",
                    "_jobs": [job("unit-tests", "failure"), job("install / opensuse-bootc", "failure")]}
         ssh = {"id": 91, "name": SSH, "event": "schedule", "status": "completed",
                "_jobs": [job("build / debian-bootc", "failure")]}
-        self.assertVerdict(decide(world(extra_runs=[nightly, ssh])), "promote")
+        self.assertVerdict(decide(world(extra_runs=[nightly, ssh])), "release")
 
     def test_dispatch_and_pr_runs_do_not_count(self):
         # A workflow_dispatch run of a gated workflow does not stand in for
         # the push run, and a red one does not block.
         other = {"id": 92, "name": CM, "event": "workflow_dispatch", "status": "completed",
                  "_jobs": [job("customMounts E2E disk layout", "failure")]}
-        self.assertVerdict(decide(world(extra_runs=[other])), "promote")
+        self.assertVerdict(decide(world(extra_runs=[other])), "release")
         self.assertVerdict(decide(world(cm=False, extra_runs=[
             {"id": 93, "name": CM, "event": "workflow_dispatch", "status": "completed",
              "_jobs": [job("customMounts E2E disk layout")]}])), "refuse", CM)
@@ -117,7 +117,7 @@ class Decision(unittest.TestCase):
         # #272 root cause 3: ~75 min advisory legs held the gate.
         vm = vm_jobs(**{"advisory / arch-bootc-luks":
                         job("advisory / arch-bootc-luks", status="in_progress")})
-        self.assertVerdict(decide(world(vm=vm, status={VM: "in_progress"})), "promote")
+        self.assertVerdict(decide(world(vm=vm, status={VM: "in_progress"})), "release")
 
     def test_absent_gated_run_refuses(self):
         # The old actionlint path filter: no run, no check, refused forever
@@ -180,7 +180,7 @@ class Decision(unittest.TestCase):
         jobs = {99: [job("customMounts E2E disk layout")]}
         self.assertVerdict(
             gate.decide(runs, lambda r: jobs.get(r["id"]) or jobs_of(r), GATED, REQUIRED, NOW),
-            "promote")
+            "release")
 
     def test_required_jobs_parser(self):
         self.assertEqual(gate.required_jobs(" A | b c \n\n D|e\n"), [("A", "b c"), ("D", "e")])
@@ -217,12 +217,12 @@ class Main(unittest.TestCase):
                        GITHUB_REPOSITORY="o/r", SHA="abc", DEV_BRANCH="dev",
                        GATED_WORKFLOWS="\n".join(GATED),
                        REQUIRED_JOBS="\n".join(f"{w} | {j}" for w, j in REQUIRED))
-            out = subprocess.run([sys.executable, str(REPO / "scripts" / "promote-gate.py")],
+            out = subprocess.run([sys.executable, str(REPO / "scripts" / "release-gate.py")],
                                  env=env, capture_output=True, text=True, check=True).stdout
             return out.strip().splitlines()[-1].split("\t", 1)
 
-    def test_main_promotes(self):
-        self.assertEqual(self.run_main("success")[0], "promote")
+    def test_main_releases(self):
+        self.assertEqual(self.run_main("success")[0], "release")
 
     def test_main_refuses(self):
         verdict, reason = self.run_main("failure")
@@ -230,7 +230,7 @@ class Main(unittest.TestCase):
         self.assertIn("customMounts E2E disk layout (failure)", reason)
 
 
-# ---- the names in promote.yml against the workflow files ----------------
+# ---- the names in release.yml against the workflow files ----------------
 
 def load(path):
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -267,13 +267,13 @@ def job_name(job_id, job):
 
 class Names(unittest.TestCase):
     def setUp(self):
-        self.promote = load(PROMOTE)
-        self.env = self.promote["env"]
+        self.release = load(RELEASE)
+        self.env = self.release["env"]
         self.gated = gate.names(self.env["GATED_WORKFLOWS"])
         self.required = gate.required_jobs(self.env["REQUIRED_JOBS"])
         self.wf = all_workflows()
 
-    def test_fixture_matches_promote_yml(self):
+    def test_fixture_matches_release_yml(self):
         self.assertEqual(self.gated, GATED)
         self.assertEqual(self.required, REQUIRED)
 
@@ -286,9 +286,9 @@ class Names(unittest.TestCase):
     def test_triggers_equal_gated(self):
         # The gate decides on the last gated workflow's completion, so the
         # firing list and the judged list must be the same set.
-        self.assertEqual(sorted(self.promote["on"]["workflow_run"]["workflows"]),
+        self.assertEqual(sorted(self.release["on"]["workflow_run"]["workflows"]),
                          sorted(self.gated))
-        self.assertEqual(self.promote["on"]["workflow_run"]["branches"], ["dev"])
+        self.assertEqual(self.release["on"]["workflow_run"]["branches"], ["dev"])
 
     def test_gated_workflows_run_on_every_push_to_dev(self):
         for name in self.gated:
@@ -316,11 +316,11 @@ class Names(unittest.TestCase):
         }
         for name, doc in self.wf.items():
             cfg = push_to_dev(doc)
-            if cfg is None or {"paths", "paths-ignore"} & set(cfg) or name == self.promote["name"]:
+            if cfg is None or {"paths", "paths-ignore"} & set(cfg) or name == self.release["name"]:
                 continue
             if name not in self.gated:
                 self.assertIn(name, not_gated, f"{name!r} runs on every push to dev but "
-                              "promote.yml does not gate on it")
+                              "release.yml does not gate on it")
 
     def test_required_jobs_exist_and_cannot_be_skipped_silently(self):
         for workflow, want in self.required:
@@ -346,14 +346,14 @@ class Names(unittest.TestCase):
                                  f"continue-on-error {coe!r}")
 
     def test_old_check_run_sweep_is_gone(self):
-        text = PROMOTE.read_text(encoding="utf-8")
+        text = RELEASE.read_text(encoding="utf-8")
         self.assertNotIn("/check-runs", text)
         self.assertNotIn("REQUIRED_CHECKS", text)
-        self.assertIn("scripts/promote-gate.py", text)
+        self.assertIn("scripts/release-gate.py", text)
         self.assertIn("actions: read", text)
 
     def test_refusal_fails_the_job(self):
-        text = PROMOTE.read_text(encoding="utf-8")
+        text = RELEASE.read_text(encoding="utf-8")
         block = re.search(r"case \"\$verdict\" in(.*?)esac", text, re.S).group(1)
         refuse = block.split("*)", 1)[1]
         self.assertIn("exit 1", refuse)

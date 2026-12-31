@@ -193,14 +193,14 @@ tears down mounts as root.
 
 ### Which commit to pin
 
-`dev` is the working branch. `promote.yml` moves `prod` to a `dev` commit
-when every required check of that commit is green and it has sat for 30
-minutes; it then tags the commit (`vX.Y.Z`) and publishes the release:
+`dev` is the only branch to follow. `release.yml` tags a `dev` commit
+(`vX.Y.Z`) when every required check of that commit is green, and publishes
+the release:
 `fisherman_<version>_linux_amd64.tar.gz`,
 `fisherman_<version>_linux_arm64.tar.gz` and `checksums.txt`. See
 [CONTRIBUTING.md](../CONTRIBUTING.md#releasing).
 
-Pin a release: a tagged commit on `prod`. Read the
+Pin a release: a tagged commit on `dev`. Read the
 [CHANGELOG](../CHANGELOG.md) before you move a pin. A recipe field, an
 event or a code that your frontend uses must be in the fisherman that you
 pin.
@@ -209,7 +209,7 @@ pin.
 
 bootc-installer holds fisherman as a git submodule at `fisherman/`
 (`.gitmodules`: `url = https://github.com/tuna-os/fisherman.git`,
-`branch = prod`). The gitlink is its only pin:
+`branch = dev`). The gitlink is its only pin:
 
 - Renovate moves the gitlink (`renovate.json`, `git-submodules`, group
   `fisherman`), and `shared/ci/fisherman_pins.py --commit <sha>` moves it by

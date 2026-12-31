@@ -2,11 +2,11 @@ name: Bootcrew VM Boot (E2E tests)
 
 on:
   push:
-    branches: [prod, dev]
+    branches: [dev]
   # ready_for_review is listed so a draft PR (which skips the heavy VM and
   # arm64 jobs, see `setup`) gets the full run the moment it is marked ready.
   pull_request:
-    branches: [prod, dev]
+    branches: [dev]
     types: [opened, synchronize, reopened, ready_for_review]
   # Every night on dev (the default branch), so the required entries of
   # tests/bootcrew-matrix.yaml, the #418 shapes among them, gate a nightly
@@ -17,7 +17,7 @@ on:
 
 # Cancel in-flight runs on the same ref when a new push comes in. Saves
 # a lot of compute when you push twice in a row on the same PR. We do NOT
-# cancel pushes to prod/dev — those run to completion as historical record.
+# cancel pushes to dev — those run to completion as historical record.
 concurrency:
   group: bootcrew-vm-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -68,9 +68,6 @@ jobs:
       - name: Version derivation
         run: bash tests/test-next-version.sh
 
-      - name: Reconcile direction
-        run: bash tests/test-reconcile-direction.sh
-
       # The Arch branch of the ssh-enabled image build must keep bootc's
       # /usr/lib/modules/<kver>/initramfs.img layout, leave /boot empty and
       # empty the pacman cache. Runs the extracted shell with a fake pacman;
@@ -78,11 +75,11 @@ jobs:
       - name: Arch ssh image initramfs
         run: python3 tests/test-arch-ssh-initramfs.py
 
-      # promote.yml's decision table and its workflow/job names against the
+      # release.yml's decision table and its workflow/job names against the
       # workflow files: a path filter, a rename or a gated schedule-only
       # workflow would block or misjudge every release (#272). No network.
-      - name: Promote gate
-        run: python3 tests/test-promote-gate.py
+      - name: Release gate
+        run: python3 tests/test-release-gate.py
 
       # workflow_dispatch inputs must reach scripts through env, never as
       # pasted expressions, and release-cut.yml must refuse a malformed
@@ -133,7 +130,7 @@ jobs:
 
       # What this change can affect. Only pull requests are narrowed: every
       # push, the nightly and manual runs keep heavy=vm=advisory=true, so the
-      # full suite still runs on every dev commit (promote.yml judges those
+      # full suite still runs on every dev commit (release.yml judges those
       # push runs). A pull request that is a draft, or that changes only
       # prose, skips the heavy jobs; `lint` and `unit-tests` always run.
       #   heavy:    arm64 unit tests and the tui tests (not for prose-only)
@@ -356,7 +353,7 @@ jobs:
 
   # ── Single-check gate for branch protection. ─────────────────────────────
   # Add THIS check name ("required-canaries") to the protected-branch rules
-  # for prod/dev — it succeeds iff every required matrix entry and the
+  # for dev — it succeeds iff every required matrix entry and the
   # unit-test (x86_64 and arm64) + lint jobs all passed. Using one gate
   # avoids having to enumerate every matrix permutation in branch
   # protection, which would break the moment we add or rename an image.

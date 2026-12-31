@@ -1,0 +1,245 @@
+name: Release
+
+# The automatic release. `dev` is the only branch: work lands there, and a
+# commit on it is tagged and published once every gated workflow on it is
+# green. There is no release branch to move.
+#
+# How it fires: whenever a gated workflow completes on dev (workflow_run),
+# hourly as a catch-up, and by hand. A workflow_run firing judges the commit
+# that workflow ran on, not the newest one, so a later merge cannot keep an
+# earlier green commit from being released. Only the LAST gated workflow to
+# finish on a commit sees "everything is complete", so earlier firings answer
+# "wait" and exit green -- that is normal, not a failure.
+#
+# What it judges (scripts/release-gate.py, #272): the push runs of the
+# workflows in GATED_WORKFLOWS on the candidate, job by job. Not the
+# commit's check runs: scheduled runs (nightly, SSH image rebuilds) attach
+# their results to whatever commit was dev HEAD when the cron fired,
+# advisory jobs report `failure` on their check run by design, and two
+# workflows share the job name `unit-tests`. Every gated workflow runs on
+# every push to dev with no path filter, so a gated run that is absent
+# means the workflow did not start, and that is a refusal.
+#
+# What it refuses to do -- each refusal FAILS the Gate job, so a refused
+# candidate shows red instead of a green run that did nothing:
+#   - release while a gated workflow has no push run on the candidate, a
+#     non-advisory job is red, or a REQUIRED_JOBS entry is not `success`;
+#   - release a commit that does not descend from the newest release tag;
+#   - wait forever: a non-advisory job still running STALL_HOURS after its
+#     run started is a refusal too;
+#   - rely on a tag push triggering anything. GITHUB_TOKEN pushes never
+#     start workflows, so release-publish.yml is called, not awaited.
+#
+# Green outcomes that release nothing: the candidate is already in a release,
+# a gated job is still running, or the candidate was refused but dev has moved
+# past it (the newer commit is judged on its own runs).
+# tests/test-release-gate.py holds the decision table and checks the names
+# below against the workflow files.
+#
+# `force: true` skips the check gate. It exists for the day the gate is
+# wrong. It is not the normal path.
+
+on:
+  workflow_run:  # zizmor: ignore[dangerous-triggers] uses no workflow_run payload; its head_sha is used only after it is proved to be on dev
+    # Must equal GATED_WORKFLOWS below (tests/test-release-gate.py).
+    workflows:
+      - Bootcrew VM Boot (E2E tests)
+      - Workflow lint
+      - customMounts E2E (manual layout)
+    types: [completed]
+    branches: [dev]
+  schedule:
+    - cron: "0 * * * *"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Specific dev commit to release (default: newest)"
+        required: false
+        type: string
+      force:
+        description: Skip the check gate
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: release-fisherman
+  cancel-in-progress: false
+
+env:
+  DEV_BRANCH: dev
+  # The workflows whose push run on the candidate is judged. Each must run
+  # on every push to dev with no path filter (a path-filtered workflow
+  # leaves no run behind on most commits and would block them forever, as
+  # actionlint did). Scheduled-only workflows (Bootcrew Nightly, Build
+  # SSH-enabled Images) are not here and never gate a release. Inside a
+  # gated run, jobs named `advisory / ...` (continue-on-error) are ignored;
+  # every other job must finish green or skipped.
+  GATED_WORKFLOWS: |
+    Bootcrew VM Boot (E2E tests)
+    Workflow lint
+    customMounts E2E (manual layout)
+  # `workflow | job` entries that must be present AND `success`, so that a
+  # job skipped by its `if:` cannot pass as "nothing failed".
+  # required-canaries aggregates the VM installs; the merge ruleset requires
+  # it too (docs/BRANCH_PROTECTION.md).
+  REQUIRED_JOBS: |
+    Bootcrew VM Boot (E2E tests) | required-canaries
+    Bootcrew VM Boot (E2E tests) | lint
+    Bootcrew VM Boot (E2E tests) | unit-tests
+    Workflow lint | actionlint
+    customMounts E2E (manual layout) | customMounts E2E disk layout
+  STALL_HOURS: "6"
+
+jobs:
+  gate:
+    name: Gate
+    # A cancelled run says nothing about its commit; the newer push that
+    # replaced it fires its own.
+    if: github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      release: ${{ steps.decide.outputs.release }}
+      sha: ${{ steps.candidate.outputs.sha }}
+      reason: ${{ steps.decide.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: dev
+          fetch-depth: 0
+
+      - name: Pick the candidate
+        id: candidate
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          WANT="${INPUT_SHA:-$RUN_SHA}"
+          if [ -n "$WANT" ]; then
+            SHA=$(git rev-parse --verify "$WANT^{commit}")
+            git merge-base --is-ancestor "$SHA" "origin/$DEV_BRANCH" \
+              || { echo "::error::$SHA is not on $DEV_BRANCH"; exit 1; }
+          else
+            SHA=$(git rev-parse "origin/$DEV_BRANCH")
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.candidate.outputs.sha }}
+          FORCE: ${{ inputs.force == true && 'true' || 'false' }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          say() { echo "release=$1" >> "$GITHUB_OUTPUT"; echo "reason=$2" >> "$GITHUB_OUTPUT"; echo "$2"; }
+
+          LAST=$(git tag --sort=-version:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+          if [ -n "$LAST" ]; then
+            if git merge-base --is-ancestor "$SHA" "$LAST"; then
+              say false "$SHA is already in $LAST"; exit 0
+            fi
+            if ! git merge-base --is-ancestor "$LAST" "$SHA"; then
+              echo "::error::$SHA does not descend from $LAST."
+              say false "the candidate does not descend from $LAST"; exit 1
+            fi
+          fi
+
+          if [ "$FORCE" = "true" ]; then
+            echo "::warning::force=true: skipping the check gate"
+            say true "forced"; exit 0
+          fi
+
+          if ! python3 scripts/release-gate.py > /tmp/gate.out; then
+            cat /tmp/gate.out
+            echo "::error::scripts/release-gate.py failed; cannot judge $SHA"
+            say false "refused: the gate script failed"; exit 1
+          fi
+          cat /tmp/gate.out
+          verdict=$(tail -n 1 /tmp/gate.out | cut -f1)
+          reason=$(tail -n 1 /tmp/gate.out | cut -f2-)
+          case "$verdict" in
+            release) say true "$reason" ;;
+            wait)    say false "waiting: $reason" ;;
+            *)
+              # An older commit that lost a run to a newer push is not a
+              # failed release. A commit asked for by hand always is.
+              if [ -z "$INPUT_SHA" ] && [ "$SHA" != "$(git rev-parse "origin/$DEV_BRANCH")" ]; then
+                say false "superseded, not released: $reason"; exit 0
+              fi
+              echo "::error::refusing to release $SHA: $reason"
+              say false "refused: $reason"; exit 1 ;;
+          esac
+
+      - name: Summary
+        if: always()
+        env:
+          REASON: ${{ steps.decide.outputs.reason }}
+          SHA: ${{ steps.candidate.outputs.sha }}
+          RELEASE: ${{ steps.decide.outputs.release }}
+        run: |
+          {
+            echo "## Release"
+            echo
+            echo "- candidate: \`$SHA\`"
+            echo "- decision: **${RELEASE:-false}** — $REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  tag:
+    name: Tag
+    needs: gate
+    if: needs.gate.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1  # zizmor: ignore[artipacked] a later step pushes the release tag with these credentials
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Compute the next version
+        id: version
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch -q --tags origin
+          NEXT=$(./scripts/next-version.sh "$SHA")
+          echo "version=$NEXT" >> "$GITHUB_OUTPUT"
+          echo "next version: $NEXT"
+
+      - name: Tag the release
+        env:
+          NEXT: ${{ steps.version.outputs.version }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag -a "$NEXT" -m "Release $NEXT" "$SHA"
+          git push origin "$NEXT"
+          echo "- tagged \`$SHA\` as \`$NEXT\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # Called rather than awaited: the tag above was pushed with GITHUB_TOKEN,
+  # and GitHub does not start workflow runs from GITHUB_TOKEN-authored
+  # events. That is exactly how v0.3.0 got a tag and no release.
+  publish:
+    name: Publish
+    needs: tag
+    uses: $/.github/workflows/release-publish.yml
+    with:
+      tag: ${{ needs.tag.outputs.version }}
+    permissions:
+      contents: write
+      packages: read

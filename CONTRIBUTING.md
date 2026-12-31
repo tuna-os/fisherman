@@ -18,21 +18,18 @@ Never post account credentials or API keys in issues or pull requests.
 ## Branch Strategy
 
 - **`dev`** is the primary development branch. All PRs must target `dev`.
-- Do not target `prod` directly unless specifically instructing a release hotfix.
+- There is no release branch. Releases are tags on `dev`.
 
 ## Releasing
 
-Releases are automatic. `promote.yml` watches `dev`, and when a commit has
-every required check green and has sat for 30 minutes, it fast-forwards
-`prod` to that commit, tags it, and publishes the binaries.
-
-Nothing needs a human in the normal case. What used to be two deliberate
-steps — dispatch the cut, then merge a promotion PR — is now the gate.
+Releases are automatic. `release.yml` watches `dev`, and when a commit has
+every required check green, it tags it and publishes the binaries. Nothing
+needs a human in the normal case.
 
 ### What the gate judges
 
-`scripts/promote-gate.py` reads the **push** runs on the candidate of the
-workflows in `GATED_WORKFLOWS` (`promote.yml`), job by job:
+`scripts/release-gate.py` reads the **push** runs on the candidate of the
+workflows in `GATED_WORKFLOWS` (`release.yml`), job by job:
 
 - every gated workflow must have a push run on the commit. Each one runs on
   every push to `dev` with no path filter, so an absent run means the
@@ -44,16 +41,20 @@ workflows in `GATED_WORKFLOWS` (`promote.yml`), job by job:
 Scheduled runs (`bootcrew-nightly.yml`, `build-ssh-images.yml`) never gate,
 although their check runs attach to the `dev` HEAD of the moment.
 
-The run has three outcomes. **Promote**: the Promote job runs. **Wait**: a
+The gate has three verdicts. **Release**: the Tag and Publish jobs run. **Wait**: a
 job still runs; the run is green and a later firing decides. **Refuse**:
 the Gate job fails, with the reason in the error and the job summary. A
 job that has not finished six hours after its run started is a refusal.
-Before #272 a refusal was a green run with a skipped Promote job, and 137
+Before #272 a refusal was a green run with a skipped release job, and 137
 of 138 runs refused that way while `actionlint` was path-filtered.
 
-`tests/test-promote-gate.py` holds the decision table and fails when a
+`tests/test-release-gate.py` holds the decision table and fails when a
 gated workflow gets a path filter, a required job is renamed or gets an
 `if:`, or an `advisory / ` name and `continue-on-error` part ways.
+
+A commit that an earlier release already holds is not released again. A
+refused commit that `dev` has already moved past does not fail the run: the
+newer commit is judged on its own runs.
 
 ### How the version is chosen
 
@@ -87,39 +88,6 @@ patch, and nobody finds out until they read the tag.
 pinning an exact version. Its `bump` input defaults to `auto`, which calls
 the same script, so a hand-cut release and an automatic one cannot disagree.
 
-### When prod diverges
-
-`promote.yml` refuses to move `prod` to a commit that is not a descendant of
-it — it will never rewind or fork the branch. That guard is also why a
-diverged `prod` stops promotion dead.
-
-`prod` diverges when a promotion PR is **squashed** instead of merged: the
-squash writes one new commit sharing no ancestry with the commits it
-flattened, so `prod` reads as permanently ahead-and-behind even when the
-content is identical. That is what #220 did.
-
-`promote-reconcile.yml` repairs it. Run it from the Actions tab with
-`dry_run` on first; it builds the reconciling merge, proves the resulting
-tree is byte-identical to `dev`, and reports without pushing. Re-run with
-`dry_run` off to open the PR.
-
-**The direction is the whole point, and it is easy to get backwards.** The
-gate needs `prod` to be an ancestor of `dev`, so the reconcile merges `prod`
-**into `dev`** and keeps `dev`'s tree — it lands as a PR against `dev` that
-changes no files. Merging `dev` into `prod` instead produces a `prod` whose
-tree also matches, which looks like it worked and is not: it makes `prod` a
-*descendant* of `dev`, no future `dev` commit is a descendant of `prod`, and
-the gate refuses exactly as before while the reconcile no longer reads as a
-no-op either. `tests/test-reconcile-direction.sh` asserts both halves of
-that, because the backwards version shipped once.
-
-It is a separate, manual workflow on purpose. Reconciling discards `prod`'s
-side of the history, and that should be something someone decides, not
-something the hourly gate does quietly the next time `prod` looks wrong.
-
-Merge the reconcile PR with a **merge commit**. Squashing it would recreate
-the divergence it repairs.
-
 ### Recovering a tag that was never published
 
 A tag can exist with no release behind it — v0.2.0 and v0.3.0 both did,
@@ -127,7 +95,7 @@ because `release-cut.yml` pushed them with `GITHUB_TOKEN` and GitHub does
 not start workflow runs from `GITHUB_TOKEN`-authored events. Dispatch
 `release-publish.yml` and give it the tag.
 
-That is also why `promote.yml` *calls* `release-publish.yml` rather than
+That is also why `release.yml` *calls* `release-publish.yml` rather than
 pushing a tag and hoping: the call does not depend on who pushed.
 
 ## Development Workflow

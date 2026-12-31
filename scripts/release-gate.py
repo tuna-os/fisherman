@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decide whether promote.yml may move prod to a dev commit (#272).
+"""Decide whether release.yml may release a dev commit (#272).
 
 The gate judges the push runs of the gated workflows on the candidate
 commit, job by job. It does not read the commit's check runs, because the
@@ -15,7 +15,7 @@ check runs mix three things that must not gate a release:
 
 The verdict is one of three:
 
-- promote: every gated workflow has a push run on the candidate, every
+- release: every gated workflow has a push run on the candidate, every
   non-advisory job in it finished green or skipped, and every required job
   is present and `success`;
 - wait: a non-advisory job is still running. This is the normal answer of
@@ -24,7 +24,7 @@ The verdict is one of three:
 - refuse: anything else. The workflow fails the Gate job on a refusal, so a
   refused candidate shows red, not as a green run that did nothing.
 
-`decide()` is pure; tests/test-promote-gate.py drives it with recorded
+`decide()` is pure; tests/test-release-gate.py drives it with recorded
 shapes. `main()` fetches the runs and jobs with `gh api`.
 """
 
@@ -35,7 +35,7 @@ import subprocess
 import sys
 
 # A job whose name starts with this is advisory: it has continue-on-error
-# and its result never gates a release. tests/test-promote-gate.py checks
+# and its result never gates a release. tests/test-release-gate.py checks
 # that the gated workflows keep the name and continue-on-error together.
 ADVISORY_PREFIX = "advisory / "
 
@@ -76,7 +76,7 @@ def newest_runs(runs, gated):
 
 
 def decide(runs, jobs_of, gated, required, now, stall_hours=6):
-    """Return (verdict, reason). verdict is promote, wait or refuse.
+    """Return (verdict, reason). verdict is release, wait or refuse.
 
     runs: workflow runs on the candidate (any event; only push runs count).
     jobs_of: callable run -> list of jobs ({name, status, conclusion}) of the
@@ -138,7 +138,7 @@ def decide(runs, jobs_of, gated, required, now, stall_hours=6):
             return "refuse", (f"jobs still not finished after {stall_hours} h: "
                               + "; ".join(pending))
         return "wait", "still running: " + "; ".join(pending)
-    return "promote", "every gated job is green"
+    return "release", "every gated job is green"
 
 
 def gh_lines(path, jq):
@@ -174,7 +174,7 @@ def main():
                              if run else "no push run"))
     verdict, reason = decide(runs, jobs_of, gated, required,
                              dt.datetime.now(dt.timezone.utc), stall)
-    # The last line is the verdict; promote.yml reads it.
+    # The last line is the verdict; release.yml reads it.
     print(f"{verdict}\t{reason}")
 
 
