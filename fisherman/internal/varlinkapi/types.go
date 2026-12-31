@@ -141,6 +141,9 @@ type ProbeResult struct {
 	// Eula names the shared license file. No file means the frontend
 	// skips the page.
 	Eula Eula `json:"eula"`
+	// SecureBootOff stays in the daemon: SysInstall Run does not seal a
+	// disk to the TPM on such a machine.
+	SecureBootOff bool `json:"-"`
 }
 
 // HandoffDecision is how the installed system takes over: the mode and

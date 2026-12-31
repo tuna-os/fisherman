@@ -15,6 +15,7 @@ type Scenario struct {
 	Spec string
 
 	NoTPM        bool // no usable TPM 2.0: the frontend asks for a passphrase
+	SBOff        bool // Secure Boot is off: SysInstall Run does not seal to the TPM
 	RST          bool // Intel RST/VMD hides the NVMe disk
 	ExistingData bool // the NVMe disk holds Windows; adds a foreign-label disk
 	TightSpace   bool // like existing-data, but the free space is below the minimum
@@ -45,14 +46,15 @@ var scenarioDefs = map[string]struct {
 	doc   string
 	apply func(*Scenario)
 }{
-	"happy":         {"clean install, TPM present, empty disk", func(*Scenario) {}},
-	"no-tpm":        {"no usable TPM 2.0", func(s *Scenario) { s.NoTPM = true }},
-	"rst":           {"Intel RST/VMD hides the NVMe disk", func(s *Scenario) { s.RST = true }},
-	"existing-data": {"Windows on the NVMe disk, plus a disk with a foreign label", func(s *Scenario) { s.ExistingData = true }},
-	"tight-space":   {"Windows fills the NVMe disk: free space is below the minimum", func(s *Scenario) { s.ExistingData, s.TightSpace = true, true }},
-	"low-ram":       {"a RAM requirement gate blocks", func(s *Scenario) { s.LowRAM = true }},
-	"no-uefi":       {"legacy BIOS: the firmware gate blocks", func(s *Scenario) { s.NoUEFI = true }},
-	"inhibitor":     {"a block inhibitor stops Shutdown unless skipInhibitors is set", func(s *Scenario) { s.Inhibitor = true }},
+	"happy":           {"clean install, TPM present, empty disk", func(*Scenario) {}},
+	"no-tpm":          {"no usable TPM 2.0", func(s *Scenario) { s.NoTPM = true }},
+	"secure-boot-off": {"Secure Boot is off", func(s *Scenario) { s.SBOff = true }},
+	"rst":             {"Intel RST/VMD hides the NVMe disk", func(s *Scenario) { s.RST = true }},
+	"existing-data":   {"Windows on the NVMe disk, plus a disk with a foreign label", func(s *Scenario) { s.ExistingData = true }},
+	"tight-space":     {"Windows fills the NVMe disk: free space is below the minimum", func(s *Scenario) { s.ExistingData, s.TightSpace = true, true }},
+	"low-ram":         {"a RAM requirement gate blocks", func(s *Scenario) { s.LowRAM = true }},
+	"no-uefi":         {"legacy BIOS: the firmware gate blocks", func(s *Scenario) { s.NoUEFI = true }},
+	"inhibitor":       {"a block inhibitor stops Shutdown unless skipInhibitors is set", func(s *Scenario) { s.Inhibitor = true }},
 	"device-lost": {"the target disk disappears during install_os", func(s *Scenario) {
 		s.FailStep, s.FailReason = StepInstallOS, ReasonDeviceLost
 	}},

@@ -158,6 +158,7 @@ func (m *Mock) Probe(context.Context) (ProbeResult, error) {
 		ProtocolVersion: 1,
 		Disks:           disks,
 		TPM:             Tpm{Present: !m.sc.NoTPM, Version: "2.0", Usable: !m.sc.NoTPM},
+		SecureBootOff:   m.sc.SBOff,
 		IntelRST:        IntelRST{AffectedDisks: []string{}},
 		Live:            Live{IsLive: true, LiveImage: ptr("ghcr.io/tuna-os/mock:live")},
 		Handoff:         m.decision(),

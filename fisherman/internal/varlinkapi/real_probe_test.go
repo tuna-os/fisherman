@@ -111,6 +111,21 @@ func TestRealProbe(t *testing.T) {
 	if !res.Live.IsLive {
 		t.Error("the tunaos.live karg means a live session")
 	}
+	// The fixture has no SecureBoot variable; with one that says 1, the
+	// daemon may seal to the TPM (tuna-os/ohio#590).
+	if !res.SecureBootOff {
+		t.Error("no SecureBoot variable must read as off")
+	}
+	vars := filepath.Join(fx.root, "sys/firmware/efi/efivars")
+	if err := os.MkdirAll(vars, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vars, "SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c"), []byte{6, 0, 0, 0, 1}, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := fx.real.Probe(context.Background()); err != nil || on.SecureBootOff {
+		t.Errorf("Secure Boot on: off = %v, err = %v", on.SecureBootOff, err)
+	}
 	if res.Handoff.Mode != "reboot" {
 		t.Errorf("handoff = %+v, want reboot until #4908/#4909", res.Handoff)
 	}

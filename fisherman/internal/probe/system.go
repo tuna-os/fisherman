@@ -205,3 +205,7 @@ func (p *Prober) secureBoot() bool {
 	b, err := p.hostReadFile(secureBootVar)
 	return err == nil && len(b) == 5 && b[4] == 1
 }
+
+// SecureBoot reports whether the firmware enforces Secure Boot, as
+// System.SecureBoot does, for a caller that needs only that.
+func (p *Prober) SecureBoot() bool { return p.secureBoot() }
