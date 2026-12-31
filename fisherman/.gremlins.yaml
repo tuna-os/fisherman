@@ -1,0 +1,7 @@
+# Read by `just mutation-postfix` (gremlins v0.6.0). The threshold lives here:
+# v0.6.0 ignores --threshold-efficacy on the command line.
+unleash:
+  workers: 3
+  timeout-coefficient: 20
+  threshold:
+    efficacy: 90

@@ -1080,6 +1080,37 @@ func (r *Recipe) CheckTarget(disk, varDisk *TargetFacts, uefi bool) []Problem {
 	return ps
 }
 
+// MountBacking is the machine's answer for one customMounts partition.
+type MountBacking struct {
+	Index int      // index into customMounts
+	Disks []string // resolved device nodes of the whole disks behind it
+	Err   error    // the disks could not be read
+}
+
+// CheckVarDiskMounts refuses a varDisk that holds a customMounts partition:
+// formatting /var wipes the whole disk, and a manual layout has no `disk`
+// for Problems to compare it with (#606). It fails closed when the disks
+// behind a partition could not be read. varDisk is nil as in CheckTarget.
+func (r *Recipe) CheckVarDiskMounts(varDisk *TargetFacts, mounts []MountBacking) []Problem {
+	if r.VarDisk == nil || varDisk == nil || varDisk.Err != nil {
+		return nil // nothing to compare, or CheckTarget reports it
+	}
+	for _, m := range mounts {
+		partition := r.CustomMounts[m.Index].Partition
+		if m.Err != nil {
+			return []Problem{{"varDisk.disk", CodeVarDiskUnverified,
+				fmt.Sprintf("varDisk.disk %s: cannot tell whether it holds customMounts[%d] partition %s: %v",
+					r.VarDisk.Disk, m.Index, partition, m.Err)}}
+		}
+		if contains(m.Disks, varDisk.Device) {
+			return []Problem{{"varDisk.disk", CodeVarDiskSameAsDisk,
+				fmt.Sprintf("varDisk.disk %s holds customMounts[%d] partition %s; formatting /var would wipe it",
+					r.VarDisk.Disk, m.Index, partition)}}
+		}
+	}
+	return nil
+}
+
 func isLower(r rune) bool { return r >= 'a' && r <= 'z' }
 func isDigit(r rune) bool { return r >= '0' && r <= '9' }
 

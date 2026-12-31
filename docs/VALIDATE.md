@@ -370,7 +370,7 @@ holds both fields.
 | `customMounts[i].fstype` | one of `fat32`, `ext3`, `ext4`, `xfs`, `btrfs`, `swap`, `unformatted`, `""` | `custom_mount_fstype_unsupported` |
 | `customMounts[i].target` | `""`, `swap`, or an absolute path with no `..` component. It is appended to `targetMount`, so `/../../etc` would mount the partition over the host's `/etc` and a relative `etc` would land beside the target. | `custom_mount_target_invalid` |
 | `customMounts` | one entry targets `/` | `custom_mounts_no_root` |
-| `customMounts[i].target` | no other entry has the same mountpoint (`/boot` and `/boot/` are the same) | `custom_mount_target_duplicate` |
+| `customMounts[i].target` | no other entry has the same mountpoint (`/boot` and `/boot/` are the same), and no entry targets `/var` when `varDisk` is set | `custom_mount_target_duplicate` |
 | `customMounts[i].partition` | no other entry names the same device. A symlink (`/dev/disk/by-id/…`) to a device already named counts. | `custom_mount_partition_duplicate` |
 | `customMounts[i].target` | a data mount (any target except `""`, `swap`, `/`, `/boot`, `/boot/efi`) is one the installed system can mount again: `/var`, a path below `/var`, or `/home`, `/root`, `/srv`, `/opt`, `/mnt`, `/media`, `/usr/local` and paths below them. With `composeFsBackend` it is a path below `/var`, not `/var` itself (#252). See [Mounts after the install](#mounts-after-the-install). | `custom_mount_not_persistable` |
 | `customMounts` | one entry targets `/boot/efi` (the EFI system partition). bootc writes the boot loader there, and the install reads that entry to find the EFI boot entry. | `custom_mounts_no_esp` |
@@ -378,6 +378,7 @@ holds both fields.
 | `targetMount` | empty is valid (`/mnt/fisherman-target`). Otherwise an absolute path with no `..` component that is not `/`: the root filesystem is mounted there and every post-install write goes under it. | `target_mount_invalid` |
 | `flatpakVarPath` | empty is valid (auto-detect). Otherwise no `..` component: it is joined under the installed root for the flatpak copy. | `flatpak_var_path_invalid` |
 | `varDisk.disk` | required, exists, differs from `disk` (also when the two paths are different names for one device) | `var_disk_required`, `var_disk_not_found`, `var_disk_same_as_disk` |
+| `varDisk.disk` | with `customMounts`: not a disk behind any `customMounts[i].partition`, directly or through LVM, LUKS or RAID; formatting `/var` would wipe it. If `lsblk` cannot say which disks are behind a partition, the recipe is refused. Full mode only. | `var_disk_same_as_disk`, `var_disk_unverified` |
 | `varDisk.disk` | a whole disk that does not hold the running system and is writable. Full mode only. | `var_disk_not_disk`, `var_disk_boot_disk`, `var_disk_read_only`, `var_disk_unverified` |
 | `varDisk` | not set on a composefs-native target (`composeFsBackend`, or `filesystem: zfs`, which forces composefs). The initramfs mounts the deployment's own `/var` there, so the separate disk would not be used ([#252](https://github.com/tuna-os/fisherman/issues/252)). | `var_disk_unsupported_composefs` |
 | `varDisk` | not set with an encrypted `encryption.type`. fisherman has no LUKS step for the `/var` disk: `/var`, and `/var/home` on it, would be plain text beside an encrypted root ([#406](https://github.com/tuna-os/fisherman/issues/406)). | `var_disk_encryption_unsupported` |
@@ -514,13 +515,13 @@ This section maps error codes to their causes and corrective actions. Each code 
 | `var_disk_not_disk` | `varDisk.disk` | The `/var` disk path is not a whole disk | Name the disk itself |
 | `var_disk_boot_disk` | `varDisk.disk` | The running system or the live medium is on the `/var` disk | Choose another disk |
 | `var_disk_read_only` | `varDisk.disk` | The `/var` disk is read-only | Remove the write protection, or choose another disk |
-| `var_disk_unverified` | `varDisk.disk` | `lsblk` failed | As for `disk_unverified` |
+| `var_disk_unverified` | `varDisk.disk` | `lsblk` failed, or did not list a `customMounts` partition | As for `disk_unverified` |
 | `var_disk_required` | `varDisk.disk` | No `/var` disk specified when `varDisk` is used | Add `"varDisk": {"disk": "/dev/sdY"}` |
 | `var_disk_not_found` | `varDisk.disk` | The `/var` disk path does not exist | Check the disk path |
-| `var_disk_same_as_disk` | `varDisk.disk` | The `/var` disk is the same as the root disk | Use a different disk for `/var` |
+| `var_disk_same_as_disk` | `varDisk.disk` | The `/var` disk is the same as the root disk, or holds a `customMounts` partition | Use a different disk for `/var` |
 | `var_disk_unsupported_composefs` | `varDisk` | `varDisk` is set with `composeFsBackend` or `filesystem: zfs`. The disk would not be used at boot (#252) | Remove `varDisk`, or use an ostree target (no `composeFsBackend`, not `zfs`) |
 | `var_disk_encryption_unsupported` | `varDisk` | `varDisk` is set with an encrypted `encryption.type`. The `/var` disk would stay plain text (#406) | Remove `varDisk`, or set `encryption.type` to `none` |
-| `custom_mount_target_duplicate` | `customMounts[i].target` | Another entry has the same mountpoint | Keep one entry for each mountpoint |
+| `custom_mount_target_duplicate` | `customMounts[i].target` | Another entry has the same mountpoint, or targets `/var` while `varDisk` is set | Keep one entry for each mountpoint |
 | `custom_mount_partition_duplicate` | `customMounts[i].partition` | Another entry names the same device (by this path or another) | Give each entry its own partition |
 | `custom_mount_not_persistable` | `customMounts[i].target` | The installed system cannot mount this target again: it is on the read-only root, or it is `/var` (or a symlinked directory) on a composefs-native target | Use a path below `/var`. On an ostree target `/var`, `/home`, `/root`, `/srv`, `/opt`, `/mnt`, `/media` and `/usr/local` are accepted too |
 | `custom_mount_partition_required` | `customMounts[i].partition` | Partition path is missing in custom mount | Specify a partition path |

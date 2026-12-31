@@ -4,6 +4,11 @@
   "errors": [
     {
       "field": "customMounts[1].target",
+      "code": "custom_mount_target_duplicate",
+      "message": "customMounts[1]: target /var is already used by varDisk"
+    },
+    {
+      "field": "customMounts[1].target",
       "code": "custom_mount_not_persistable",
       "message": "customMounts[1]: a separate /var is not supported on composefs-native targets (composeFsBackend): the initramfs mounts the deployment's own /var, so the partition would not be used (see https://github.com/tuna-os/fisherman/issues/252). Mount it below /var, for example /var/home"
     },
