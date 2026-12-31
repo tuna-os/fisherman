@@ -330,7 +330,7 @@ image (ESP, /boot, root).
 | `install_os` | Checks for a deployment and a pristine machine-id. |
 | `configure` | `systemd-firstboot --root`, the user account (written into `/etc` directly), the password hash, the live session's desktop session, autologin (GDM), privacy. Applied to every deployment. |
 | `post_fixups` | `internal/postfix`: references rewritten, live entry (`medium-live`, `tunaos.live`) and the medium sysext removed, `rd.luks.uuid` and crypttab, `root=UUID=` on a boot entry that has no `root=`, root grown. |
-| `bootloader` | `efibootmgr` entry for shim, when efivars exist. |
+| `bootloader` | On a systemd-boot copy whose medium ships a distro shim, puts shim and the signed systemd-boot in `EFI/BOOT` ([SECURITY.md](../SECURITY.md#secure-boot)). Then an `efibootmgr` entry for shim, when efivars exist. |
 | `finalize` | Unmount, close LUKS, remove the scratch tree. |
 
 Failure and cancel run `cleanup` on a context that survives the cancel:

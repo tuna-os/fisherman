@@ -124,7 +124,10 @@ func runProbe(args []string, stdout, stderr io.Writer) int {
 // only the read-only calls of probe.SourceExecutionRoot. stores are the
 // recipe's or the discovered image stores.
 func establishSourceRoot(opts install.Options, stores []string) install.SourceRoot {
-	if !install.NeedsSourceRoot(opts) {
+	// A systemd-boot install also asks, to know whether the host's shim is
+	// the source image's (#617).
+	shim := opts.Bootloader == "systemd" && hostShipsShim()
+	if !install.NeedsSourceRoot(opts) && !shim {
 		return install.SourceRoot{}
 	}
 	p := newProber()

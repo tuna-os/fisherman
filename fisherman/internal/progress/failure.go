@@ -38,6 +38,7 @@ const (
 	FailureLUKSBootArgsFailed     = "luks_boot_args_failed"
 	FailureRootFlagsFailed        = "root_flags_failed"
 	FailureFinalizeFailed         = "finalize_failed"
+	FailureBootloaderFailed       = "bootloader_failed"
 )
 
 // Cleanup statuses of the `error` event's `cleanup` object.

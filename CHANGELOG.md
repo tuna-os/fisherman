@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ✨ Added
 
+- **A systemd-boot install gets the image's distro shim** (#617). When the
+  source image ships a shim under `/usr/lib/tunaos/secure-boot/distro/` and a
+  signed systemd-boot, the ESP gets shim as the fallback loader and the
+  firmware boot entry starts it. A failed copy ends the install
+  (`bootloader_failed`). Updates of shim on the installed system are not
+  covered.
 - **`SysInstall.Run` seals no TPM key with Secure Boot off.** Such a key would
   open the disk for anything started on the computer (tuna-os/ohio#590).
 - **The probe says whether Secure Boot is on** (`system.secure_boot`), so a

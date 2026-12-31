@@ -63,6 +63,7 @@ type installOps struct {
 	checkReused        func(target string, res *reuse.Result) (string, *recipe.Problem)
 	ensureSystemdBoot  func(target string) error
 	ensureGrubFallback func(target, distro string) error
+	shimChain          func(r *recipe.Recipe, target string, sourceIsHost bool) error
 	partTypeRewrite    func(dev string, n int, want string) (bool, string)
 	unmountPartition   func(dev string, n int) error
 	setPartitionType   func(dev string, n int, typ string) error
@@ -90,6 +91,7 @@ func liveInstallOps() installOps {
 		ensureGrubFallback: func(target, distro string) error {
 			return install.InstallGrubFallback(target, distro)
 		},
+		shimChain:        installTargetShim,
 		partTypeRewrite:  disk.PartitionTypeNeedsRewrite,
 		unmountPartition: disk.UnmountPartition,
 		setPartitionType: disk.SetPartitionType,
@@ -220,6 +222,17 @@ func installPhase(r *recipe.Recipe, seq *stepSequencer, in installInput, ops ins
 	if !r.IsManualLayout() && r.UsesSystemdBoot() && r.ComposeFsBackend {
 		if err := ops.ensureSystemdBoot(activeTargetMount); err != nil {
 			ops.info(fmt.Sprintf("Warning: could not ensure systemd-boot EFI binary: %v", err))
+		}
+	}
+
+	// Secure Boot: bootc puts only systemd-boot on the ESP. An image with a
+	// distro-signed shim gets it in front (#617). The image is the running
+	// system when the recipe names none, or when the probe established it.
+	if !r.IsManualLayout() && r.UsesSystemdBoot() {
+		sourceIsHost := in.sourceRoot.Established ||
+			(r.Image == "" && in.mediaInput == nil && in.reused == nil)
+		if err := ops.shimChain(r, activeTargetMount, sourceIsHost); err != nil {
+			return res, phaseFail(progress.FailureBootloaderFailed, "installing the Secure Boot shim: %v", err)
 		}
 	}
 

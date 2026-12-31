@@ -148,9 +148,24 @@ fisherman keeps it byte for byte. fisherman adds no trust of its own.
   file names follow the host architecture: `x64` on x86-64, `aa64` on arm64
   (`systemdBootNames`; test `TestInstallSystemdBoot_ArchFileNames`).
 
+### The distro shim on a systemd-boot target
+
+bootc puts only systemd-boot on the ESP, which firmware with the Microsoft keys
+refuses with Secure Boot on. When the source image ships a shim under
+`/usr/lib/tunaos/secure-boot/distro/` and a signed systemd-boot, fisherman
+copies shim to `EFI/BOOT/BOOTX64.EFI`, puts systemd-boot beside it as
+`grubx64.efi` (`grub.efi` on openSUSE), and adds a firmware boot entry for
+shim. It enrols no key and adds no certificate or `loader/keys`. A failed copy
+ends the install. The CLI reads the files from an ostree deployment, or from
+the running system when that system is the source; a composefs install from
+another image gets no shim. Later updates of shim on the installed system are
+not covered. No VM run with Secure Boot enforced has qualified this path yet.
+Tests: [`shimchain_test.go`](fisherman/internal/install/shimchain_test.go).
+
 ### What fisherman does not do
 
-- It does not stage shim or MokManager from image metadata.
+- It does not stage MokManager, and it takes no shim from image metadata. The
+  one shim it places is described below.
 - It does not enrol or import MOK keys.
 - It does not change PK, KEK, db or dbx, or any other firmware setting.
 - It does not read or act on secure-install metadata that an image declares.

@@ -1,6 +1,7 @@
 package install
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -109,7 +110,7 @@ func findSystemdBootBinary(targetMount, vendorName string) (string, error) {
 }
 
 // copyFile copies src to dst, preserving permissions.
-func copyFile(src, dst string) error {
+func copyFile(src, dst string) (err error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return err
@@ -125,7 +126,8 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer out.Close()
+	// A full ESP can show only at close.
+	defer func() { err = errors.Join(err, out.Close()) }()
 
 	_, err = io.Copy(out, in)
 	return err

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tuna-os/fisherman/internal/crypt"
+	fsinstall "github.com/tuna-os/fisherman/internal/install"
 	"github.com/tuna-os/fisherman/internal/postfix"
 	"github.com/tuna-os/fisherman/internal/probe"
 	"github.com/tuna-os/fisherman/internal/repart"
@@ -1148,7 +1149,38 @@ func isDir(p string) bool {
 
 // ---- bootloader -----------------------------------------------------------
 
+// imageRoot is the root of the running medium, whose files a copy installs.
+func (r Real) imageRoot() string {
+	if r.ImageRoot != "" {
+		return r.ImageRoot
+	}
+	return "/"
+}
+
+// systemdBootTarget tells whether the copy boots with systemd-boot: no /boot
+// partition or directory, and systemd-boot or its entries on the ESP.
+func (c *installRun) systemdBootTarget() bool {
+	if c.boot != "" || isDir(filepath.Join(c.mnt("root"), "boot", "loader")) {
+		return false
+	}
+	for _, pat := range []string{"EFI/systemd/systemd-boot*.efi", "loader/entries/*.conf"} {
+		if m, _ := filepath.Glob(filepath.Join(c.mnt("efi"), pat)); len(m) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *installRun) bootloader(ctx context.Context) error {
+	if c.systemdBootTarget() {
+		loader, _, err := fsinstall.InstallShimChain(c.mnt("efi"), []string{c.r.imageRoot()})
+		if err != nil {
+			return c.stepFail(err, ReasonInternal, ActionRetry, "installing the Secure Boot shim")
+		}
+		if loader != "" {
+			c.report.Loader = loader
+		}
+	}
 	switch {
 	case c.report.Loader == "":
 		c.rep.Progress(StepBootloader, 100, "no shim on the ESP: the loader boots from the removable path")
