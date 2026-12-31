@@ -12,7 +12,7 @@
 #   patch   anything else, including a range of nothing but docs and chores
 #
 # Patch is the floor rather than "no release" on purpose: this runs from the
-# promotion gate, which only fires on a commit that already passed CI, and a
+# release gate, which only fires on a commit that already passed CI, and a
 # release that ships only a CI fix is still worth a tag. Nothing is published
 # when there are no commits at all -- the caller checks that.
 #

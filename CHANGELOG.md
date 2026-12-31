@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 🔧 Changed
+
+- **The `prod` branch is gone from the release flow.** `release.yml` tags and
+  publishes a `dev` commit as soon as its checks are green, with no 30 minute
+  soak and no branch to promote. A consumer that follows `prod` must follow
+  `dev` or a release tag.
+
 ### ✨ Added
 
 - **The probe says whether Secure Boot is on** (`system.secure_boot`), so a
