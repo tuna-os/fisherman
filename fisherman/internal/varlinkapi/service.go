@@ -276,7 +276,14 @@ func (s *Service) validate(ctx context.Context, cfg Config, partial bool) ([]Val
 		if cfg.Encryption.Passphrase != nil {
 			enc.Passphrase = cfg.Encryption.Passphrase.Reveal()
 		}
-		errs = append(errs, fromProblems(recipe.CheckEncryption(enc))...)
+		// A passphrase that is there and empty asks to set it after the
+		// install, with io.systemd.CryptEnroll. The volume keeps the
+		// transient key until then (transient_key.go). A passphrase that is
+		// absent is still refused.
+		later := enc.Type == "luks-passphrase" && cfg.Encryption.Passphrase != nil && enc.Passphrase == ""
+		if !later {
+			errs = append(errs, fromProblems(recipe.CheckEncryption(enc))...)
+		}
 		if c, ok := recipe.LookupEncryption(enc.Type); ok && c.NeedsTPM2 && !partial && probed != nil && !probed.TPM.Usable {
 			errs = append(errs, ValidationError{"encryption.type", recipe.CodeEncryptionTPMUnavailable,
 				"this encryption type needs a TPM 2.0, and this machine has none usable"})

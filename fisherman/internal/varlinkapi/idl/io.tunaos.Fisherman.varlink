@@ -71,6 +71,9 @@ type Privacy(locationServices: ?bool)
 # its first login.
 type Accessibility(screenReader: ?bool, scalePercent: ?int)
 
+# luks_passphrase with a passphrase of "" sets it after the install: the
+# frontend calls io.systemd.CryptEnroll with unlockPassword "" and wipes the
+# password slot that ListSlots shows. An absent passphrase is refused.
 type Encryption(type: (none, luks_passphrase, tpm2_luks, tpm2_luks_passphrase), passphrase: ?string)
 
 # How the installed system takes over. The daemon decides the mode; the
