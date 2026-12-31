@@ -1,7 +1,6 @@
 package install
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
@@ -1377,16 +1376,13 @@ func pullImageOnce(image string, layerCount int, root, runRoot, storageDriver st
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scanner := bufio.NewScanner(pr)
-		scanner.Buffer(make([]byte, 0, 256*1024), 256*1024)
 		layersDone := 0
-		for scanner.Scan() {
-			line := scanner.Text()
+		forEachLine(pr, func(line string, continued bool) {
 			fmt.Fprintln(os.Stdout, line)
 			lower := strings.ToLower(line)
 
 			// podman pull emits "Copying blob sha256:..." lines when not on a TTY.
-			if strings.HasPrefix(lower, "copying blob sha256:") {
+			if !continued && strings.HasPrefix(lower, "copying blob sha256:") {
 				layersDone++
 				if layerCount > 0 {
 					progress.Substep(fmt.Sprintf("Pulling image: layer %d/%d", layersDone, layerCount))
@@ -1398,7 +1394,7 @@ func pullImageOnce(image string, layerCount int, root, runRoot, storageDriver st
 			} else if strings.Contains(lower, "writing manifest") {
 				progress.Substep("Pulling image: writing manifest")
 			}
-		}
+		})
 	}()
 
 	err := cmd.Wait()
@@ -1804,53 +1800,35 @@ func runWithSubsteps(cmd *exec.Cmd) error {
 	// (e.g. "No space left on device") to this pipe, but it scrolls past in
 	// the blob-copy noise and the wrapped error was a bare "exit status 1"
 	// with no clue (el10-kde bootc-install failure, GH matrix 20260724T1619).
-	const tailN = 15
-	tail := make([]string, 0, tailN)
 	// bootupctl dumps its whole command after grub2-install fails, which
-	// pushes grub2-install's own reason out of the tail (#565).
-	var grubCause []string
+	// pushes grub2-install's own reason out of the tail (#565), so those
+	// lines are kept apart.
+	var output failureOutput
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		scanner := bufio.NewScanner(pr)
-		// Increase buffer for long ostree/podman lines.
-		scanner.Buffer(make([]byte, 0, 256*1024), 256*1024)
 		lastSubstep := ""
-		for scanner.Scan() {
-			line := scanner.Text()
+		forEachLine(pr, func(line string, continued bool) {
 			// Always relay the raw line to the VTE terminal.
 			fmt.Fprintln(os.Stdout, line)
-			// Keep a rolling tail, skipping pure progress noise so the
-			// retained lines are the substantive ones.
-			if !strings.HasPrefix(line, "Copying blob") && strings.TrimSpace(line) != "" {
-				if len(tail) == tailN {
-					tail = tail[1:]
-				}
-				tail = append(tail, line)
-			}
-			if strings.Contains(line, "grub2-install: ") || strings.Contains(line, "grub-install: ") {
-				grubCause = append(grubCause, line)
-				if len(grubCause) > 3 {
-					grubCause = grubCause[1:]
-				}
-			}
+			output.add(line, continued)
 			// Detect bootc / ostree / podman progress keywords and emit substep.
 			if sub := ClassifyLine(line); sub != "" && sub != lastSubstep {
 				lastSubstep = sub
 				progress.Substep(sub)
 			}
-		}
+		})
 	}()
 
 	err := cmd.Wait()
 	pw.Close()
 	<-done
-	if err != nil && len(grubCause) > 0 {
+	if err != nil && len(output.grub) > 0 {
 		// First: the error event cuts a long message at its end.
-		err = fmt.Errorf("%w — grub-install reported: %s", err, strings.Join(grubCause, " / "))
+		err = fmt.Errorf("%w — grub-install reported: %s", err, strings.Join(output.grub, " / "))
 	}
-	if err != nil && len(tail) > 0 {
-		return fmt.Errorf("%w — last output:\n  %s", err, strings.Join(tail, "\n  "))
+	if err != nil && len(output.tail) > 0 {
+		return fmt.Errorf("%w — last output:\n  %s", err, strings.Join(output.tail, "\n  "))
 	}
 	return err
 }
@@ -1867,6 +1845,8 @@ func ClassifyLine(line string) string {
 		// This line fires right before a long silent deployment phase — warn the user.
 		if i := strings.Index(lower, "layers needed:"); i >= 0 {
 			rest := strings.TrimSpace(line[i+len("layers needed:"):])
+			// An over-long line must not make an over-long event.
+			rest = strings.ToValidUTF8(rest[:min(len(rest), maxTailLine)], "")
 			return "Writing " + rest + " to disk — this may take several minutes"
 		}
 		return "Writing image layers to disk — this may take several minutes"
