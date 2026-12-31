@@ -106,6 +106,12 @@ func guardCommands(t *testing.T) *commandGuard {
 	oldInstallExec, oldPlanInspect := install.Exec, install.PlanInspectFn
 	hostTarget = planHost(nil)
 	hostBlock = planBlocks
+	oldWholeDisks := hostWholeDisks
+	// The fixtures' sdaN partitions are on sda.
+	hostWholeDisks = func(part string) ([]string, error) {
+		return []string{strings.TrimRight(part, "0123456789")}, nil
+	}
+	t.Cleanup(func() { hostWholeDisks = oldWholeDisks })
 	hostScratchFree = planScratchFree(planFixtureFreeBytes)
 	runner.RunFn = func(_ io.Reader, name string, args ...string) error { return g.check(name, args) }
 	runner.OutputFn = func(name string, args ...string) ([]byte, error) { return nil, g.check(name, args) }

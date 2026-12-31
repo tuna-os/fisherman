@@ -732,6 +732,52 @@ func resolveBlockSet(disk string) (*blockSet, error) {
 	return set, nil
 }
 
+// WholeDisks returns the disks behind dev: every top-level device in lsblk's
+// tree that dev is, or is stacked on through partitions, LUKS, LVM and RAID.
+// Names are compared as resolved device nodes. It fails closed: when lsblk
+// fails or does not list dev, there is no answer.
+func WholeDisks(dev string) ([]string, error) {
+	out, err := runner.Output("lsblk", "-J", "-p", "-o", "NAME,TYPE")
+	if err != nil {
+		return nil, fmt.Errorf("lsblk: %w", err)
+	}
+	var parsed struct {
+		Blockdevices []blockNode `json:"blockdevices"`
+	}
+	if err := json.Unmarshal(out, &parsed); err != nil {
+		return nil, fmt.Errorf("parsing lsblk output: %w", err)
+	}
+	resolve := func(p string) string {
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			return real
+		}
+		return p
+	}
+	want := resolve(dev)
+	var holds func(n blockNode) bool
+	holds = func(n blockNode) bool {
+		if resolve(n.Name) == want {
+			return true
+		}
+		for _, c := range n.Children {
+			if holds(c) {
+				return true
+			}
+		}
+		return false
+	}
+	var disks []string
+	for _, root := range parsed.Blockdevices {
+		if holds(root) {
+			disks = append(disks, resolve(root.Name))
+		}
+	}
+	if len(disks) == 0 {
+		return nil, fmt.Errorf("lsblk does not list %s", dev)
+	}
+	return disks, nil
+}
+
 // volumeGroupsOn returns the LVM volume groups whose physical volumes are all
 // members of set. A group that also has a physical volume elsewhere is an
 // error: deactivating it would take storage on another disk offline.
