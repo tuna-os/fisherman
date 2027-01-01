@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **An install no longer kills the live session on images with busybox.**
+  Releasing the target disk ran `fuser -km <disk>`. The busybox `fuser` then
+  matches every process with `/dev/null` open, so it killed the desktop, SSH
+  and fishermand itself, and the install never started (tuna-os/tunaOS#5352).
+  fisherman now finds the users of the disk in `/proc` itself. It also covers
+  the partitions, and it only names a process that has the disk device open.
 - **fishermand releases a disk before it erases it.** With an old LVM group,
   RAID array, swap area, open volume or mount on the disk, fishermand wiped
   it and then failed with "Failed to reread partition table: Device or

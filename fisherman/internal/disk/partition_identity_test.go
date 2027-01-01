@@ -100,7 +100,7 @@ func writeMounts(t *testing.T, content string) {
 // mutating are the commands that change host state during teardown.
 var mutating = map[string]bool{
 	"udisksctl": true, "umount": true, "swapoff": true, "vgchange": true,
-	"dmsetup": true, "fuser": true, "blockdev": true, "sfdisk": true,
+	"dmsetup": true, "kill": true, "blockdev": true, "sfdisk": true,
 }
 
 // assertNeverTouches fails if any recorded command names one of the

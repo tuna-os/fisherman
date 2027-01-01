@@ -29,7 +29,7 @@ var halted atomic.Bool
 var teardownCommands = map[string]bool{
 	"umount":   true,
 	"swapoff":  true,
-	"fuser":    true,
+	"kill":     true,
 	"blockdev": true,
 	"udevadm":  true,
 	"sync":     true,

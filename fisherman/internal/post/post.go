@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tuna-os/fisherman/internal/deploy"
+	"github.com/tuna-os/fisherman/internal/disk"
 	"github.com/tuna-os/fisherman/internal/luks"
 	"github.com/tuna-os/fisherman/internal/progress"
 	"github.com/tuna-os/fisherman/internal/runner"
@@ -26,6 +27,10 @@ var Exec runner.Executor = runner.DefaultExecutor
 // RemoveAllFn is a hook for tests to override os.RemoveAll behavior.
 // Normally set to os.RemoveAll, but tests can replace it.
 var RemoveAllFn = os.RemoveAll
+
+// KillHoldersFn kills the processes that use a file on a block device. Tests
+// replace it to record the call.
+var KillHoldersFn = disk.KillHolders
 
 // IsMountPointFn reports whether path is a mount point in this process's
 // mount namespace. Tests replace it. It reads /proc/self/mountinfo and
@@ -252,9 +257,8 @@ func (c *Cleanup) Run() error {
 		// to prevent "Device or resource busy" errors. Mirrors the strategy in
 		// internal/disk/partition.go:unmountAll().
 
-		// Kill any processes still holding file descriptors on the LUKS device.
-		// fuser exits non-zero when no processes are found — that is fine.
-		_ = runner.Run("fuser", "-km", luks.MapperPath(c.luksMapper))
+		// Kill any processes still using files on the LUKS device.
+		KillHoldersFn(luks.MapperPath(c.luksMapper))
 
 		// Flush pending I/O so the kernel can drop its internal references.
 		_ = runner.Run("blockdev", "--flushbufs", luks.MapperPath(c.luksMapper))

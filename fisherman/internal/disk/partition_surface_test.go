@@ -22,7 +22,7 @@ import (
 )
 
 // emptyMountsFile points procMountsPath at an empty file so unmountAll finds
-// no mounts and never tries real udisksctl/umount/fuser invocations.
+// no mounts and never tries real udisksctl/umount/kill invocations.
 func emptyMountsFile(t *testing.T) {
 	t.Helper()
 	f, err := os.CreateTemp(t.TempDir(), "mounts")

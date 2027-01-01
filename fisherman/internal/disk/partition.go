@@ -626,10 +626,7 @@ func (b *blockSet) ownsDevice(dev string) bool {
 	if err := syscall.Stat(dev, &st); err != nil || st.Mode&syscall.S_IFMT != syscall.S_IFBLK {
 		return false
 	}
-	rdev := uint64(st.Rdev)
-	major := (rdev>>8)&0xfff | (rdev>>32)&^uint64(0xfff)
-	minor := rdev&0xff | (rdev>>12)&^uint64(0xff)
-	return b.hasMajMin(fmt.Sprintf("%d:%d", major, minor))
+	return b.hasMajMin(devMajMin(uint64(st.Rdev)))
 }
 
 // resolveBlockSet asks the host's lsblk for the block-device tree and returns
@@ -910,7 +907,7 @@ func stopArrays(set *blockSet) {
 //  4. deactivateLVM     — deactivate LVM VGs and DM devices (dm-crypt etc.) that
 //     hold the disk open; without this, sfdisk's BLKRRPART ioctl fails, forcing
 //     the --no-reread path and leaving the kernel with a stale partition table.
-//  5. fuser -km         — SIGKILL every process with an open FD on the disk.
+//  5. killHolders       — SIGKILL every process that uses a file on the disk.
 //  6. blockdev --flushbufs — flush pending I/O so the kernel can drop references.
 //  7. udevadm settle    — wait for udev/udisksd to release device references.
 func unmountAll(disk string) error {
@@ -975,20 +972,23 @@ func unmountAll(disk string) error {
 	deactivateLVM(set, vgs)
 	stopArrays(set)
 
-	// Kill any processes still holding FDs open on any partition of this disk.
-	// fuser exits non-zero when no processes are found — that is fine.
+	// Kill any process that still uses a file on this disk. A lazy unmount
+	// leaves the file system alive for as long as one does.
 	//
 	// EXCEPTION: network block devices (/dev/nbd*) are served by a userspace
-	// process (qemu-nbd --connect) that holds the device open by design.
-	// fuser -km would SIGKILL that server, tearing down the connection and
-	// leaving sfdisk with "cannot open /dev/nbd0: Invalid argument". A
-	// freshly attached NBD device has no stale holders to evict anyway, so
-	// skip the kill entirely for it.
+	// process (qemu-nbd --connect). Killing that server tears down the
+	// connection and leaves sfdisk with "cannot open /dev/nbd0: Invalid
+	// argument". A freshly attached NBD device has no stale holders to evict
+	// anyway, so skip the kill entirely for it.
 	if isNBD(disk) {
-		fmt.Fprintf(os.Stdout, "+ skipping fuser -km on %s (NBD server must survive)\n", disk)
+		fmt.Fprintf(os.Stdout, "+ not looking for processes on %s (NBD server must survive)\n", disk)
 	} else {
-		fmt.Fprintf(os.Stdout, "+ fuser -km %s (kill remaining holders)\n", disk)
-		_ = runner.Run("fuser", "-km", disk)
+		fmt.Fprintf(os.Stdout, "+ killing processes that use files on %s\n", disk)
+		devs := map[string]bool{}
+		for mm := range set.majmin {
+			devs[mm] = true
+		}
+		killHolders(devs)
 	}
 
 	// Flush pending I/O so the kernel can drop its internal references.
