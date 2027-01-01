@@ -13,7 +13,7 @@
       "minimumReleaseAge": "7 days"
     },
     {
-      "description": "Only patch, pin, pinDigest and digest updates automerge; minor and major stay manual, and the shared local>tuna-os/.github preset is not extended. The dev ruleset requires only lint, unit-tests and required-canaries, which do not cover everything Renovate bumps: tui/go.mod (tui-unit-tests and the local image contracts are not required), the Containerfiles (no required check builds them), and actions used only by release, nightly or image-build workflows (no pull request runs them). Revisit when required checks cover these.",
+      "description": "Only patch, pin, pinDigest and digest updates automerge; minor and major stay manual, and the shared default preset local>tuna-os/.github is not extended (only its :throttle preset is). The dev ruleset requires only lint, unit-tests and required-canaries, which do not cover every action Renovate bumps: no pull request runs goreleaser/goreleaser-action (release-publish.yml) or the docker/* actions (build-ssh-images.yml), and zizmorcore/zizmor-action runs only in a check that is not required. Revisit when required checks cover these.",
       "matchUpdateTypes": [
         "patch",
         "pin",
@@ -23,7 +23,7 @@
       "automerge": true
     },
     {
-      "description": "tui/ is pinned to charmbracelet v1 (source imports v1 APIs). Upstream v2 moved to charm.land vanity paths and requires a runtime-tested migration (fisherman#128); renovate v2 bumps break the module because nothing builds it in CI.",
+      "description": "tui/ is pinned to charmbracelet v1 (source imports v1 APIs). Upstream v2 moved to charm.land vanity paths, so moving to it needs code changes and a runtime-tested migration (fisherman#128), not a version bump.",
       "matchFileNames": ["tui/go.mod"],
       "matchPackageNames": [
         "github.com/charmbracelet/bubbles",
