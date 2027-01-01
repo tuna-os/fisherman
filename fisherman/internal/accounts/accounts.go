@@ -1,15 +1,18 @@
-package varlinkapi
+// Package accounts writes user accounts into a deployment that is not running,
+// without the target's user tools. fishermand and the fisherman CLI share it.
+package accounts
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// addUser adds an account to a deployment's /etc/passwd, group, shadow,
+// Add adds an account to a deployment's /etc/passwd, group, shadow,
 // gshadow, subuid and subgid, the way `useradd --user-group --no-create-home`
 // does, without running useradd.
 //
@@ -21,10 +24,10 @@ import (
 // run 46063422856, albacore:kde). The files are rewritten in place, so each
 // keeps its inode, mode and SELinux label.
 //
-// The password stays locked ("!"); the caller sets the hash. admin is the
-// group that grants administrator rights, or "".
-func addUser(d string, u *User, admin, shell string) error {
-	name := u.Username
+// The password stays locked ("!"); the caller sets the hash with
+// SetShadowHash. comment is the full name, or "". groups are the
+// supplementary groups; one that /etc/group does not have is ignored.
+func Add(d, name, comment, shell string, groups []string) error {
 	if !validAccountName(name) {
 		return fmt.Errorf("invalid user name %q", name)
 	}
@@ -50,7 +53,7 @@ func addUser(d string, u *User, admin, shell string) error {
 	if usedName(append(append([]string{}, group...), altGroup...), name) {
 		return fmt.Errorf("group %q already exists", name)
 	}
-	// UID_MIN / GID_MIN of login.defs: 1000 on every base the medium has.
+	// UID_MIN / GID_MIN of login.defs: 1000 on every base that is installed.
 	uid := 1000
 	for usedUID[uid] {
 		uid++
@@ -60,18 +63,14 @@ func addUser(d string, u *User, admin, shell string) error {
 	for usedGID[gid] {
 		gid++
 	}
-	comment := ""
-	if u.FullName != nil {
-		comment = *u.FullName
-	}
 	if strings.ContainsAny(comment, ":\n") {
 		return fmt.Errorf("invalid full name %q", comment)
 	}
 
 	passwd = append(passwd, fmt.Sprintf("%s:x:%d:%d:%s:/home/%s:%s", name, uid, gid, comment, name, shell))
 	group = append(group, fmt.Sprintf("%s:x:%d:", name, gid))
-	if admin != "" {
-		group = editMembers(group, admin, 3, name)
+	for _, g := range groups {
+		group = editMembers(group, g, 3, name)
 	}
 	if err := writeLines(filepath.Join(etc, "passwd"), passwd); err != nil {
 		return err
@@ -91,8 +90,8 @@ func addUser(d string, u *User, admin, shell string) error {
 	}
 	if gshadow, err := readLines(filepath.Join(etc, "gshadow")); err == nil {
 		gshadow = append(gshadow, fmt.Sprintf("%s:!::", name))
-		if admin != "" {
-			gshadow = editMembers(gshadow, admin, 3, name)
+		for _, g := range groups {
+			gshadow = editMembers(gshadow, g, 3, name)
 		}
 		if err := writeLines(filepath.Join(etc, "gshadow"), gshadow); err != nil {
 			return err
@@ -128,6 +127,18 @@ func addUser(d string, u *User, admin, shell string) error {
 		}
 	}
 	return nil
+}
+
+// Exists reports whether Add would refuse name in the system at d: a user or a
+// group has it, in /etc or in /usr/lib (nss-altfiles).
+func Exists(d, name string) bool {
+	for _, f := range []string{"etc/passwd", "etc/group", "usr/lib/passwd", "usr/lib/group"} {
+		lines, err := readLines(filepath.Join(d, f))
+		if err == nil && usedName(lines, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // validAccountName is useradd's rule: lower-case letters, digits, '_' and
@@ -207,10 +218,37 @@ func editMembers(lines []string, g string, idx int, user string) []string {
 		}
 		if f[idx] == "" {
 			f[idx] = user
-		} else {
+		} else if !slices.Contains(strings.Split(f[idx], ","), user) {
 			f[idx] += "," + user
 		}
 		lines[i] = strings.Join(f, ":")
 	}
 	return lines
+}
+
+// SetShadowHash replaces the password field of user in a shadow file and
+// keeps the file's mode.
+func SetShadowHash(path, user, hash string) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(b), "\n")
+	found := false
+	for i, l := range lines {
+		f := strings.Split(l, ":")
+		if len(f) > 1 && f[0] == user {
+			f[1] = hash
+			lines[i] = strings.Join(f, ":")
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("%s has no entry for %s", path, user)
+	}
+	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), fi.Mode().Perm())
 }

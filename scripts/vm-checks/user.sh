@@ -38,8 +38,8 @@ fi
 
 # 2. The password the recipe gave is the one the account has: crypt(3)
 #    the recipe's password with the stored hash as its setting, so any
-#    scheme the image's chpasswd chose is checked (CentOS Stream 10 hashes
-#    with yescrypt, $y$; fisherman writes $6$ itself on composefs). The
+#    scheme the account has is checked (fisherman writes $6$ itself, or
+#    keeps the recipe's crypt string, such as yescrypt $y$). The
 #    runner's libxcrypt does the hashing; the guest needs no tool.
 crypt_matches() {  # crypt_matches PASSWORD HASH
   python3 - "$1" "$2" <<'PY'

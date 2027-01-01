@@ -464,7 +464,7 @@ run_check() { ( source "$1" ); }
 
 GOOD_HASH=$(openssl passwd -6 -salt fishsalt 'bootcrew-user-test' 2>/dev/null || true)
 OTHER_HASH=$(openssl passwd -6 -salt fishsalt 'another-password' 2>/dev/null || true)
-# yescrypt ($y$), what CentOS Stream 10's chpasswd writes on an ostree target.
+# yescrypt ($y$), a crypt string a recipe can give; fisherman stores it as it is.
 yescrypt() {  # yescrypt PASSWORD — a $y$ hash of PASSWORD, or nothing
   python3 - "$1" <<'PY' 2>/dev/null || true
 import ctypes, ctypes.util, sys

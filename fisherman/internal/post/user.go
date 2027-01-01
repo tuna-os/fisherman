@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tuna-os/fisherman/internal/accounts"
 	"github.com/tuna-os/fisherman/internal/deploy"
 	"github.com/tuna-os/fisherman/internal/runner"
 	"github.com/tuna-os/fisherman/internal/sha512crypt"
@@ -22,9 +23,9 @@ type UserConfig struct {
 
 // CreateUser creates a user account inside the installed system rooted at sysroot.
 //
-// For ostree/bootc deployments, the deployment directory (found via DeploymentDirFn)
-// is used as the --root for useradd so that the image's /etc/passwd, /etc/shadow,
-// and /etc/group are updated. The sysroot root itself does not contain these files.
+// The account goes into the deployment's /etc/passwd, /etc/shadow and
+// /etc/group (found via ResolveDeployment). The sysroot root itself does not
+// contain these files.
 //
 // Returns nil if Username is empty (no-op).
 func CreateUser(sysroot string, u UserConfig) error {
@@ -36,172 +37,106 @@ func CreateUser(sysroot string, u UserConfig) error {
 	if err != nil {
 		return err
 	}
-	// composefs-native has no full chrootable rootfs during deploy — the
-	// sealed image's /usr (with useradd) is mounted read-only elsewhere,
-	// so `chroot <sysroot> useradd` exits 127 (dakota, GH matrix
-	// 20260724T1508). d.Root is then the writable deployment root (parent of
-	// the state/deploy/<hash>/etc dir) and `useradd --root` below edits the
-	// passwd files without needing a chroot rootfs.
+	// ostree: d.Root is the deployment. composefs-native: d.Root is the
+	// writable deployment root (parent of the state/deploy/<hash>/etc dir).
 	root := d.Root
-	composefs := d.Layout == deploy.ComposeFs
-	var staterootHome string
-	if !composefs {
-		// On ostree/bootc, /home inside the deployment is a symlink to
-		// var/home, and the booted /var is the stateroot's (d.Var), not the
-		// deployment's own var/. Pre-create the home dir there so the
-		// relocation below has a destination.
-		staterootHome = filepath.Join(d.Var, "home")
-		if err := runner.Run("mkdir", "-p", staterootHome); err != nil {
-			return fmt.Errorf("mkdir stateroot home: %w", err)
-		}
-	}
-
-	// Run the TARGET's useradd via chroot rather than `useradd --root`:
-	// --root chroots too, but first initializes the HOST's PAM/SELinux
-	// stack — from a booted host it dies with "failure while writing
-	// changes to /etc/passwd" against a target whose etc is perfectly
-	// writable (wootc run 20260723T0738: the deployer-initramfs
-	// environment masked this; the same call from booted Phase 2 failed
-	// every time while `chroot <dep> useradd` succeeded on the same
-	// files). Plain chroot uses only the target's own libraries.
-	// ostree: `chroot <deployDir> useradd` (the deployDir is a full rootfs).
-	// composefs-native: `useradd --root <deployRoot>` (no chroot rootfs
-	// exists during deploy; --root only edits the passwd files, and the
-	// booted-host PAM problem that forced chroot is ostree-only — composefs
-	// deploys happen in the initramfs).
-	//
 	// useradd exits 6 when a --groups entry does not exist on the target
 	// (e.g. libvirt on images without virt-manager), aborting the whole
 	// install. Drop missing groups with a warning instead: the account is
 	// created with the groups the image actually has.
 	groups := filterExistingGroups(root, u.Groups)
-	tail := []string{"useradd", "--create-home", "--shell", "/bin/bash"}
-	if u.Fullname != "" {
-		tail = append(tail, "--comment", u.Fullname)
-	}
-	if len(groups) > 0 {
-		tail = append(tail, "--groups", strings.Join(groups, ","))
-	}
-	tail = append(tail, u.Username)
 
-	if composefs {
-		// tail[0] is the literal "useradd" command name, needed only by the
-		// ostree branch's `chroot <root> useradd …`. Here we invoke the
-		// useradd binary directly, so drop it — otherwise it becomes a second
-		// positional login name alongside the username and shadow-utils exits 2
-		// ("invalid command syntax", dakota GH matrix 20260724T1705).
-		//
-		// Also drop --create-home: on a composefs-native deploy root, /home is a
-		// symlink to a stateroot var that does not exist under --root, so useradd
-		// --create-home cannot create the directory and exits 12 (dakota GH
-		// matrix 20260724T2128). The passwd entry is written without it, and the
-		// composefs tmpfiles.d snippet below builds+labels /var/home/<user> from
-		// /etc/skel on first boot — the same mechanism the ostree branch relies
-		// on after its relocation.
-		//
-		// Dropping --create-home is not enough: useradd also creates the home
-		// when /etc/login.defs says CREATE_HOME yes. Gentoo ships that, with
-		// /etc/default/useradd HOME=/var/home, so on guppy the call died with
-		// "useradd: cannot create directory /var" (exit 12, tunaOS guppy:xfce
-		// run 43562471545). --no-create-home overrides login.defs.
-		cargs := []string{"--root", root, "--no-create-home"}
-		for _, a := range tail[1:] {
-			if a == "--create-home" {
-				continue
-			}
-			cargs = append(cargs, a)
-		}
-		if err := runner.Run("useradd", cargs...); err != nil {
-			return fmt.Errorf("useradd (--root %s): %w", root, err)
-		}
-		// First-boot home creation for composefs-native (no staterootHome
-		// relocation path). /home -> var/home is a bootc invariant, so the
-		// runtime /var/home/<user> path is correct regardless of the composefs
-		// deploy layout. Mirrors the ostree snippet below.
-		if err := writeHomeTmpfiles(root, u.Username); err != nil {
-			return err
-		}
+	if d.Layout == deploy.ComposeFs {
+		err = createComposeFsUser(root, u, groups)
 	} else {
-		if err := runner.Run("chroot", append([]string{root}, tail...)...); err != nil {
-			return fmt.Errorf("useradd (chroot %s): %w", root, err)
-		}
+		err = createOstreeUser(root, u, groups)
+	}
+	if err != nil {
+		return err
 	}
 
-	// useradd --create-home resolved /home through the deployment's
-	// /home -> var/home symlink and wrote the directory into the
-	// DEPLOYMENT's own var/ — which the booted system never sees: the
-	// stateroot var is mounted over /var at runtime. The account then
-	// boots with a passwd entry but no home directory at all (wootc E2E
-	// run 20260723T0423: var/home held only the image's seed content).
-	// Relocate the freshly created home into the stateroot var, and pin
-	// it with a tmpfiles.d snippet so the first boot (re)creates it from
-	// /etc/skel if missing and restores ownership + SELinux labels under
-	// the live policy — offline useradd cannot label correctly.
-	if staterootHome != "" {
-		deployHome := filepath.Join(root, "var", "home", u.Username)
-		stateHome := filepath.Join(staterootHome, u.Username)
-		if _, err := os.Stat(deployHome); err == nil {
-			if _, err := os.Stat(stateHome); os.IsNotExist(err) {
-				if err := runner.Run("mv", deployHome, stateHome); err != nil {
-					return fmt.Errorf("relocating home to stateroot var: %w", err)
-				}
-			}
-		}
-		if err := writeHomeTmpfiles(root, u.Username); err != nil {
-			return err
-		}
-	}
-
-	// Set the password via chpasswd stdin to avoid it appearing in ps output.
-	// Same ostree-chroot vs composefs---root split as useradd above.
-	if u.Password != "" {
-		password := u.Password
-		// A pre-hashed crypt(3) string ("$id$salt$hash", e.g. wootc's vault
-		// $6$ SHA-512) must be written verbatim with -e. Without it chpasswd
-		// (a) treats the hash as a PLAINTEXT password — the account's real
-		// password becomes the literal hash text — and (b) invokes the
-		// hashing stack (PAM/crypt config), which exits 1 on EL10 targets.
-		preHashed := sha512crypt.IsHashSetting(password)
-		if composefs {
-			// chpasswd without -e hashes through PAM (pam_chauthtok), and a
-			// composefs deploy root holds only /etc state — no PAM modules —
-			// so it fails with "pam_chauthtok() failed, error: Module is
-			// unknown" (projectbluefin/utah#1129). Hash here instead
-			// (ShadowHash keeps a pre-hashed setting as it is) and hand
-			// chpasswd the result with -e, which skips PAM entirely.
-			hashed, err := sha512crypt.ShadowHash(password)
-			if err != nil {
-				return fmt.Errorf("hashing password for %s: %w", u.Username, err)
-			}
-			password = hashed
-			preHashed = true
-		}
-		input := fmt.Sprintf("%s:%s\n", u.Username, password)
-		flag := []string{}
-		if preHashed {
-			flag = []string{"-e"}
-		}
-		var cpErr error
-		if composefs {
-			cpErr = runner.RunWithStdin(bytes.NewBufferString(input), "chpasswd",
-				append([]string{"--root", root}, flag...)...)
-		} else {
-			cpErr = runner.RunWithStdin(bytes.NewBufferString(input), "chroot",
-				append([]string{root, "chpasswd"}, flag...)...)
-		}
-		if cpErr != nil {
-			return fmt.Errorf("chpasswd (%s): %w", root, cpErr)
-		}
+	// No home directory is made here: /home is a link into /var, which the
+	// booted system mounts from elsewhere. The first boot creates it.
+	if err := writeHomeTmpfiles(root, u.Username); err != nil {
+		return err
 	}
 
 	fmt.Printf("  created user %q in installed system\n", u.Username)
 	return nil
 }
 
+// createOstreeUser writes the account into the deployment's /etc in-process.
+// The target's useradd and chpasswd are not run: in a chroot during the
+// install they can fail ("chpasswd: cannot open /etc/passwd",
+// tuna-os/fisherman#627), and `useradd --root` from a booted host fails too
+// (see accounts.Add).
+func createOstreeUser(root string, u UserConfig, groups []string) error {
+	if err := accounts.Add(root, u.Username, u.Fullname, "/bin/bash", groups); err != nil {
+		return fmt.Errorf("adding user (%s): %w", root, err)
+	}
+	if u.Password == "" {
+		return nil
+	}
+	// A pre-hashed crypt(3) setting is stored as it is.
+	hash, err := sha512crypt.ShadowHash(u.Password)
+	if err != nil {
+		return fmt.Errorf("hashing password for %s: %w", u.Username, err)
+	}
+	return accounts.SetShadowHash(filepath.Join(root, "etc", "shadow"), u.Username, hash)
+}
+
+// createComposeFsUser runs the host's useradd and chpasswd with --root: a
+// composefs deploy root holds only /etc state, so there is nothing to chroot
+// into.
+func createComposeFsUser(root string, u UserConfig, groups []string) error {
+	// No --create-home: on a composefs-native deploy root, /home is a
+	// symlink to a stateroot var that does not exist under --root, so useradd
+	// --create-home cannot create the directory and exits 12 (dakota GH
+	// matrix 20260724T2128). The passwd entry is written without it, and the
+	// tmpfiles.d snippet CreateUser writes builds+labels /var/home/<user> from
+	// /etc/skel on first boot.
+	//
+	// Leaving out --create-home is not enough: useradd also creates the home
+	// when /etc/login.defs says CREATE_HOME yes. Gentoo ships that, with
+	// /etc/default/useradd HOME=/var/home, so on guppy the call died with
+	// "useradd: cannot create directory /var" (exit 12, tunaOS guppy:xfce
+	// run 43562471545). --no-create-home overrides login.defs.
+	args := []string{"--root", root, "--no-create-home", "--shell", "/bin/bash"}
+	if u.Fullname != "" {
+		args = append(args, "--comment", u.Fullname)
+	}
+	if len(groups) > 0 {
+		args = append(args, "--groups", strings.Join(groups, ","))
+	}
+	args = append(args, u.Username)
+	if err := runner.Run("useradd", args...); err != nil {
+		return fmt.Errorf("useradd (--root %s): %w", root, err)
+	}
+	if u.Password == "" {
+		return nil
+	}
+	// chpasswd without -e hashes through PAM (pam_chauthtok), and a composefs
+	// deploy root holds no PAM modules, so it fails with "pam_chauthtok()
+	// failed, error: Module is unknown" (projectbluefin/utah#1129). Hash here
+	// instead (ShadowHash keeps a pre-hashed setting as it is) and hand
+	// chpasswd the result with -e, which skips PAM entirely. The password goes
+	// in on stdin so it does not appear in ps output.
+	hash, err := sha512crypt.ShadowHash(u.Password)
+	if err != nil {
+		return fmt.Errorf("hashing password for %s: %w", u.Username, err)
+	}
+	input := fmt.Sprintf("%s:%s\n", u.Username, hash)
+	if err := runner.RunWithStdin(bytes.NewBufferString(input), "chpasswd", "--root", root, "-e"); err != nil {
+		return fmt.Errorf("chpasswd (%s): %w", root, err)
+	}
+	return nil
+}
+
 // filterExistingGroups drops groups absent from <root>/etc/group. When the
-// group file cannot be read at all, nothing can be verified — keep every
-// group and let useradd decide, rather than silently creating an account
-// with no supplementary groups on a transient read error.
+// group file cannot be read at all, nothing can be verified, so every group is
+// kept rather than silently creating an account with no supplementary groups.
+// Account creation then decides: on composefs, useradd gets all of them; on
+// ostree, accounts.Add needs the same file and fails the install.
 func filterExistingGroups(root string, groups []string) []string {
 	if len(groups) == 0 {
 		return groups

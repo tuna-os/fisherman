@@ -325,10 +325,11 @@ func CheckUsername(u string) []Problem {
 }
 
 // hasControl reports whether s contains an ASCII or Unicode control character
-// (newline, carriage return, NUL, ...). Anything reaching chpasswd,
-// useradd --comment or the LUKS unlock prompt must be free of them: a newline
-// in a password adds a second user:password line to chpasswd's stdin, and a
-// control character in a passphrase cannot be typed at the boot prompt.
+// (newline, carriage return, NUL, ...). Anything reaching the account files,
+// useradd, chpasswd or the LUKS unlock prompt must be free of them: a newline
+// in a password adds a second user:password line to chpasswd's stdin (composefs
+// targets), and a control character in a passphrase cannot be typed at the
+// boot prompt.
 func hasControl(s string) bool {
 	for _, r := range s {
 		if unicode.IsControl(r) {
@@ -339,8 +340,8 @@ func hasControl(s string) bool {
 }
 
 // CheckFullname applies the user.fullname rule. Empty is valid (no comment is
-// set); otherwise no ":" (the passwd field separator, rejected by useradd
-// after the OS is already deployed) and no control characters.
+// set); otherwise no ":" (the passwd field separator, which account creation
+// rejects after the OS is already deployed) and no control characters.
 func CheckFullname(f string) []Problem {
 	if f == "" {
 		return nil
@@ -353,11 +354,10 @@ func CheckFullname(f string) []Problem {
 }
 
 // CheckPassword applies the user.password rule. Empty is valid (no password is
-// set); otherwise no control characters (a newline would inject a second
-// chpasswd line and set another account's password), and a leading "$" is
-// only accepted as a complete pre-hashed crypt setting with a whitelisted
-// scheme id — a "$..." plaintext string would otherwise be stored verbatim
-// with chpasswd -e and lock the account.
+// set); otherwise no control characters (on a composefs target a newline would
+// inject a second chpasswd line and set another account's password), and a
+// leading "$" is only accepted as a complete pre-hashed crypt setting with a
+// whitelisted scheme id: other "$..." text is not taken for a setting.
 func CheckPassword(pw string) []Problem {
 	if pw == "" {
 		return nil
