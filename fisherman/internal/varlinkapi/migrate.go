@@ -194,12 +194,9 @@ func (r Real) seedMedium(ctx context.Context) (*seedMedium, error) {
 		if backing == "" {
 			continue
 		}
-		if !strings.HasPrefix(backing, "/dev/") {
-			out, err := r.cmd().Run(ctx, "findmnt", []string{"-n", "-o", "SOURCE", "-T", backing}, CmdOpts{})
-			if err != nil {
-				return nil, fmt.Errorf("finding the disk that holds the medium: %w", err)
-			}
-			backing = strings.TrimSpace(string(out))
+		backing, err := r.backingDevice(ctx, filepath.Base(n), backing)
+		if err != nil {
+			return nil, fmt.Errorf("finding the disk that holds the medium: %w", err)
 		}
 		if _, err := below(backing); err != nil {
 			return nil, fmt.Errorf("reading the disk that holds the medium: %w", err)
@@ -222,6 +219,41 @@ func (r Real) seedMedium(ctx context.Context) (*seedMedium, error) {
 	}
 	m.grub = esps == 1 && boots == 1
 	return m, nil
+}
+
+// backingDevice is the device that a loop device reads, or that holds the file it
+// reads. The initrd attached the loop, and its mounts are gone since. The kernel
+// then names the path below that mount: a CD is /sr0, not /dev/sr0 (tuna-os/tunaOS
+// run 53068581342).
+func (r Real) backingDevice(ctx context.Context, loop, backing string) (string, error) {
+	if strings.HasPrefix(backing, "/dev/") {
+		return backing, nil
+	}
+	// sysfs has each block device, and no file of a stick is named like one.
+	if name := strings.TrimPrefix(backing, "/"); !strings.Contains(name, "/") {
+		if _, err := os.Stat(filepath.Join(r.sysRoot(), "class/block", name)); err == nil {
+			return "/dev/" + name, nil
+		}
+	}
+	if strings.HasPrefix(backing, "/mapper/") {
+		return "/dev" + backing, nil
+	}
+	out, err := r.cmd().Run(ctx, "findmnt", []string{"-n", "-o", "SOURCE", "-T", backing}, CmdOpts{})
+	if err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	out, err = r.cmd().Run(ctx, "losetup", []string{"-n", "--raw", "-O", "BACK-MAJ:MIN", "/dev/" + loop}, CmdOpts{})
+	if err != nil {
+		return "", err
+	}
+	dev, err := os.Readlink(filepath.Join(r.sysRoot(), "dev/block", strings.TrimSpace(string(out))))
+	if err != nil {
+		return "", err
+	}
+	return "/dev/" + filepath.Base(dev), nil
 }
 
 // ---- what this boot already did ---------------------------------------------

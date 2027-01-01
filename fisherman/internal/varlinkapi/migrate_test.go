@@ -506,6 +506,43 @@ func TestMigrateRefusedBeforeWriting(t *testing.T) {
 	}
 }
 
+// TestBackingDevice: the loop device of a CD or Ventoy boot was attached in the
+// initrd, whose mounts are gone, so the kernel names a path that does not exist.
+func TestBackingDevice(t *testing.T) {
+	sys := t.TempDir()
+	for _, dir := range []string{"class/block/sr0", "dev/block"} {
+		if err := os.MkdirAll(filepath.Join(sys, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("../../devices/pci/block/sdb/sdb1", filepath.Join(sys, "dev/block/8:17")); err != nil {
+		t.Fatal(err)
+	}
+	for backing, want := range map[string]string{
+		"/dev/dm-0":          "/dev/dm-0",
+		"/sr0":               "/dev/sr0",
+		"/mapper/ventoy":     "/dev/mapper/ventoy",
+		"/mnt/ventoy/a.iso":  "/dev/sdc1",
+		"/tuna.iso":          "/dev/sdb1",
+		"/folder/tuna-2.iso": "/dev/sdb1",
+	} {
+		fx := newMigrateFixture(t, false)
+		fx.real.SysRoot = sys
+		fx.cmd.hook = func(_ context.Context, name string, args []string, _ CmdOpts) ([]byte, error, bool) {
+			switch name + " " + strings.Join(args, " ") {
+			case "findmnt -n -o SOURCE -T /mnt/ventoy/a.iso":
+				return []byte("/dev/sdc1\n"), nil, true
+			case "losetup -n --raw -O BACK-MAJ:MIN /dev/loop0":
+				return []byte("8:17\n"), nil, true
+			}
+			return nil, errors.New("exit status 1"), true
+		}
+		if got, err := fx.real.backingDevice(context.Background(), "loop0", backing); err != nil || got != want {
+			t.Errorf("backingDevice(%q) = %q, %v; want %q", backing, got, err, want)
+		}
+	}
+}
+
 // TestMigrateFreeSpace: an install next to other partitions wipes nothing.
 func TestMigrateFreeSpace(t *testing.T) {
 	fx := newMigrateFixture(t, false)
