@@ -317,3 +317,58 @@ func TestPipelineWriteErrorClosesReader(t *testing.T) {
 	stop()
 	assertNoGoroutineLeak(t, base)
 }
+
+// An idle client must not keep Serve running after its context is cancelled,
+// and a handler that is still running must be able to send its reply.
+func TestServeShutdownWithOpenConnections(t *testing.T) {
+	dir, err := os.MkdirTemp("", "vl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	srv := NewServer(ServiceInfo{}, nil)
+	srv.Handle("t.Slow", func(_ context.Context, _ *Call, w ReplyWriter) error {
+		close(started)
+		<-release
+		return w.Reply(struct{}{}, false)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, l) }()
+
+	idle := dial(t, path)
+	// A round trip proves the server has accepted the idle connection.
+	if err := idle.Call("org.varlink.service.GetInfo", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	busy := dial(t, path)
+	reply := make(chan error, 1)
+	go func() { reply <- busy.Call("t.Slow", nil, nil) }()
+	<-started
+
+	cancel()
+	select {
+	case <-done:
+		t.Fatal("Serve returned while a handler was still running")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-reply; err != nil {
+		t.Fatalf("running handler could not reply: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Serve still running 3s after cancel with an idle client")
+	}
+}

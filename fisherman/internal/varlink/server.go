@@ -11,6 +11,7 @@ import (
 	"net"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/tuna-os/fisherman/internal/auth"
 )
@@ -139,6 +140,10 @@ func (s *Server) serveConn(parent context.Context, conn net.Conn) {
 	defer conn.Close()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	// Server shutdown must not wait for an idle client to hang up. Unblock
+	// the read side only: a running handler can still write its replies.
+	stop := context.AfterFunc(parent, func() { _ = conn.SetReadDeadline(time.Now()) })
+	defer stop()
 	// Attribute the peer while it is connected: handlers authorize
 	// mutating calls against these credentials. Unattributable peers
 	// (non-UNIX, SO_PEERCRED off Linux, or already gone) carry no
