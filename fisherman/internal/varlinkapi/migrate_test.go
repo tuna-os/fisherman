@@ -295,8 +295,8 @@ func TestMigrateInstall(t *testing.T) {
 		}
 	}
 	entries, _ := os.ReadDir(fx.work)
-	if len(entries) != 1 || entries[0].Name() != "migrate-state" {
-		t.Errorf("left in the work directory: %v, want only the state", entries)
+	if len(entries) != 2 || entries[0].Name() != "migrate-state" || entries[1].Name() != recoverySlotDir {
+		t.Errorf("left in the work directory: %v, want only the state and the slot of the recovery key", entries)
 	}
 
 	// The handoff confirms it, and the session goes on.
@@ -356,10 +356,8 @@ func TestMigrateKeys(t *testing.T) {
 	t.Run("tpm only", func(t *testing.T) {
 		fx := newMigrateFixture(t, true)
 		fx.svc.onRun = func() {
-			fx.crypt.mu.Lock()
-			defer fx.crypt.mu.Unlock()
-			if contains(fx.crypt.slots, 0) {
-				t.Error("the install key was still enrolled when the move began")
+			if !strings.Contains(strings.Join(fx.crypt.lines, "\n"), "systemd-cryptenroll --wipe-slot=0 --password") {
+				t.Error("the recovery key had not replaced the install key when the move began")
 			}
 		}
 		if err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "tpm2_luks"}), &recReporter{}); err != nil {

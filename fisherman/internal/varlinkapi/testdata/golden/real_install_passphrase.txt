@@ -43,3 +43,7 @@ crypt: cryptsetup luksUUID /dev/fake1p4
 crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
 crypt: systemd-cryptenroll --wipe-slot=0 --password /dev/fake1p4 <new secret 21 bytes> <unlock secret 64 bytes>
 crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
+crypt: cryptsetup luksUUID /dev/fake1p4
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4
+crypt: systemd-cryptenroll --password /dev/fake1p4 <new secret 71 bytes> <unlock secret 21 bytes>
+crypt: cryptsetup luksDump --dump-json-metadata /dev/fake1p4

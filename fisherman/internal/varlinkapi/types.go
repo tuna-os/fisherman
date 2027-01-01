@@ -228,9 +228,18 @@ type Event struct {
 	Message    *string `json:"message,omitempty"`
 	Reason     *string `json:"reason,omitempty"`
 	NextAction *string `json:"nextAction,omitempty"`
+	// LUKSNode and RecoveryKey come with complete only. LUKSNode is the
+	// encrypted partition. Without RecoveryKey the frontend enrols one.
+	LUKSNode    *string `json:"luksNode,omitempty"`
+	RecoveryKey *Secret `json:"recoveryKey,omitempty"`
 
 	// stepPct is the position inside the step; the SysInstall adapter uses it.
 	stepPct int
+}
+
+// LogValue keeps the recovery key out of a log.
+func (e Event) LogValue() slog.Value {
+	return slog.GroupValue(slog.String("event", e.Event), slog.Bool("recoveryKeySet", e.RecoveryKey != nil))
 }
 
 // ---- io.systemd.* data model --------------------------------------------

@@ -23,7 +23,7 @@ import (
 //
 // The password stays locked ("!"); the caller sets the hash. admin is the
 // group that grants administrator rights, or "".
-func addUser(d string, u *User, admin string) error {
+func addUser(d string, u *User, admin, shell string) error {
 	name := u.Username
 	if !validAccountName(name) {
 		return fmt.Errorf("invalid user name %q", name)
@@ -68,7 +68,7 @@ func addUser(d string, u *User, admin string) error {
 		return fmt.Errorf("invalid full name %q", comment)
 	}
 
-	passwd = append(passwd, fmt.Sprintf("%s:x:%d:%d:%s:/home/%s:/bin/bash", name, uid, gid, comment, name))
+	passwd = append(passwd, fmt.Sprintf("%s:x:%d:%d:%s:/home/%s:%s", name, uid, gid, comment, name, shell))
 	group = append(group, fmt.Sprintf("%s:x:%d:", name, gid))
 	if admin != "" {
 		group = editMembers(group, admin, 3, name)

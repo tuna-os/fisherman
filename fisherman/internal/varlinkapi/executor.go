@@ -79,6 +79,9 @@ type Reporter interface {
 	Progress(step string, pct int, message string)
 	// Warn reports a problem that does not stop the install.
 	Warn(step, message string)
+	// Volume names the encrypted volume of the install and the recovery key
+	// on it, for the complete event. An empty key: the frontend enrols one.
+	Volume(luksNode string, recoveryKey Secret)
 	// Done finishes a step.
 	Done(step string)
 	// Commit marks the point after which the install can no longer be

@@ -48,7 +48,7 @@ func TestAddUserWritesWhatUseraddWrites(t *testing.T) {
 	})
 	before, _ := os.Stat(filepath.Join(d, "etc/passwd"))
 	name := "Ada Lovelace"
-	if err := addUser(d, &User{Username: "ada", FullName: &name}, "wheel"); err != nil {
+	if err := addUser(d, &User{Username: "ada", FullName: &name}, "wheel", "/bin/bash"); err != nil {
 		t.Fatal(err)
 	}
 	checks := map[string]string{
@@ -84,23 +84,23 @@ func TestAddUserRefusesWhatUseraddRefuses(t *testing.T) {
 		"etc/passwd": "root:x:0:0:root:/root:/bin/bash\n",
 		"etc/group":  "root:x:0:\nada:x:500:\n",
 	})
-	if err := addUser(d, &User{Username: "root"}, ""); err == nil {
+	if err := addUser(d, &User{Username: "root"}, "", "/bin/bash"); err == nil {
 		t.Error("an existing user was added")
 	}
-	if err := addUser(d, &User{Username: "ada"}, ""); err == nil {
+	if err := addUser(d, &User{Username: "ada"}, "", "/bin/bash"); err == nil {
 		t.Error("a name taken by a group was added")
 	}
 	for _, bad := range []string{"", "1ada", "-ada", "Ada", "a:b", "a b", strings.Repeat("a", 33)} {
-		if err := addUser(d, &User{Username: bad}, ""); err == nil {
+		if err := addUser(d, &User{Username: bad}, "", "/bin/bash"); err == nil {
 			t.Errorf("invalid name %q accepted", bad)
 		}
 	}
 	fn := "x:y"
-	if err := addUser(d, &User{Username: "bob", FullName: &fn}, ""); err == nil {
+	if err := addUser(d, &User{Username: "bob", FullName: &fn}, "", "/bin/bash"); err == nil {
 		t.Error("a full name with a colon was accepted")
 	}
 	// Without shadow, gshadow, subuid and admin group: only passwd and group.
-	if err := addUser(d, &User{Username: "bob"}, ""); err != nil {
+	if err := addUser(d, &User{Username: "bob"}, "", "/bin/bash"); err != nil {
 		t.Fatal(err)
 	}
 	if got := readIn(t, d, "etc/passwd"); !strings.Contains(got, "bob:x:1000:1000::/home/bob:/bin/bash\n") {

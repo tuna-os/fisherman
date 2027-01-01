@@ -145,7 +145,9 @@ method ConfigureTarget(
 
 # Run the install. Use 'more'. Streams progress events; the last one is
 # complete, failed or cancelled. 'confirmed' must be true: the daemon refuses
-# an install no frontend confirmed.
+# an install no frontend confirmed. complete carries luksNode, the encrypted
+# partition, and recoveryKey, a key that is on the disk already: show it. When
+# recoveryKey is absent, enrol one with io.systemd.CryptEnroll.
 method Install(config: Config, confirmed: bool) -> (
 	event: (step_started, progress, warning, step_finished, failed, cancelled, complete),
 	stepId: ?StepId,
@@ -154,7 +156,9 @@ method Install(config: Config, confirmed: bool) -> (
 	overallPct: int,
 	message: ?string,
 	reason: ?string,
-	nextAction: ?string
+	nextAction: ?string,
+	luksNode: ?string,
+	recoveryKey: ?string
 )
 
 # Hand the installed system over. Only valid after a completed install. An
