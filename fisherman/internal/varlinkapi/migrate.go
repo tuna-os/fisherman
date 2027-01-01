@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tuna-os/fisherman/internal/accounts"
 	"github.com/tuna-os/fisherman/internal/postfix"
 	"github.com/tuna-os/fisherman/internal/repart"
 	"github.com/tuna-os/fisherman/internal/varlink"
@@ -356,16 +357,10 @@ func (c *installRun) planMigrate(ctx context.Context) error {
 	return nil
 }
 
-// accountExists reports whether addUser would refuse name: a user or a group
-// of the running system has it, in /etc or in /usr/lib (nss-altfiles).
+// accountExists reports whether accounts.Add would refuse name on the running
+// system.
 func (r Real) accountExists(name string) bool {
-	for _, f := range []string{"etc/passwd", "etc/group", "usr/lib/passwd", "usr/lib/group"} {
-		lines, err := readLines(filepath.Join("/", r.Root, f))
-		if err == nil && usedName(lines, name) {
-			return true
-		}
-	}
-	return false
+	return accounts.Exists(filepath.Join("/", r.Root), name)
 }
 
 // refuseSharedTypes stops an install into free space when the disk already has

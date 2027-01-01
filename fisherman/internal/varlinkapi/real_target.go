@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tuna-os/fisherman/internal/accounts"
 	"github.com/tuna-os/fisherman/internal/sha512crypt"
 )
 
@@ -179,9 +180,11 @@ func (r Real) createUser(d string, u *User) error {
 	if err := seedPasswdFiles(d); err != nil {
 		return err
 	}
-	admin := ""
+	var groups []string
 	if u.Admin == nil || *u.Admin {
-		admin = adminGroup(d)
+		if g := adminGroup(d); g != "" {
+			groups = []string{g}
+		}
 	}
 	shell, skel := "/bin/bash", true
 	if r.isNixOS(d) {
@@ -189,8 +192,12 @@ func (r Real) createUser(d string, u *User) error {
 		// C line from there fails and leaves no home directory.
 		shell, skel = "/run/current-system/sw/bin/bash", isDir(filepath.Join(d, "etc/skel"))
 	}
-	// addUser, not `useradd --root`, which fails on EL10 (see useradd.go).
-	if err := addUser(d, u, admin, shell); err != nil {
+	fullName := ""
+	if u.FullName != nil {
+		fullName = *u.FullName
+	}
+	// accounts.Add, not `useradd --root`, which fails on EL10.
+	if err := accounts.Add(d, u.Username, fullName, shell, groups); err != nil {
 		return err
 	}
 	if u.Password != nil && u.Password.Reveal() != "" {
@@ -202,7 +209,7 @@ func (r Real) createUser(d string, u *User) error {
 		if err != nil {
 			return fmt.Errorf("hashing the password: %w", err)
 		}
-		if err := setShadowHash(filepath.Join(d, "etc", "shadow"), u.Username, hash); err != nil {
+		if err := accounts.SetShadowHash(filepath.Join(d, "etc", "shadow"), u.Username, hash); err != nil {
 			return err
 		}
 	}
@@ -481,31 +488,4 @@ fi
 	b.WriteString(`mkdir -p "$(dirname "$done")" && : >"$done"
 `)
 	return b.String()
-}
-
-// setShadowHash replaces the password field of user in a shadow file and
-// keeps the file's mode.
-func setShadowHash(path, user, hash string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(string(b), "\n")
-	found := false
-	for i, l := range lines {
-		f := strings.Split(l, ":")
-		if len(f) > 1 && f[0] == user {
-			f[1] = hash
-			lines[i] = strings.Join(f, ":")
-			found = true
-		}
-	}
-	if !found {
-		return fmt.Errorf("%s has no entry for %s", path, user)
-	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), fi.Mode().Perm())
 }

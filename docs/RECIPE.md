@@ -95,8 +95,8 @@ otherwise.
 | `hostname` | string | yes | refused (`hostname_required`) | The hostname of the installed system. |
 | `user` | object | no | no account | The first account. |
 | `user.username` | string | no | no account is made | The login name. An empty name skips the account. |
-| `user.fullname` | string | no | no comment | The full name (`useradd --comment`). |
-| `user.password` | string | no | no password is set | The password, given to the target's `chpasswd` on stdin: plain text, or a crypt string (`$6$…`), which fisherman passes with `chpasswd -e`. On a composefs target fisherman hashes plain text itself (SHA-512 crypt). fisherman replaces it with `[redacted]` in every event and log line. |
+| `user.fullname` | string | no | no comment | The full name (the comment field of `passwd`). |
+| `user.password` | string | no | no password is set | The password: plain text, which fisherman hashes itself (SHA-512 crypt), or a crypt string (`$6$…`), which it stores as it is. On an ostree target fisherman writes the account files itself; on a composefs target it uses the host's `useradd` and `chpasswd -e`. fisherman replaces it with `[redacted]` in every event and log line. |
 | `user.groups` | string array | no | no extra groups | Extra groups. fisherman drops a group that the image does not have and logs a warning. |
 | `locale` | string | no | the image's | `LANG` in `/etc/locale.conf`, for example `de_DE.UTF-8`. |
 | `keyboard` | object | no | the image's | The keyboard layout for `/etc/vconsole.conf` and the X11 keyboard configuration. With encryption, its console keymap also reaches the initrd (`rd.vconsole.keymap`). |
