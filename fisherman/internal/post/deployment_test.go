@@ -113,23 +113,23 @@ func TestWriteHostname_Fixtures(t *testing.T) {
 	}
 }
 
-// CreateUser on a real-shaped ostree sysroot: the home goes to the stateroot
-// var (the booted /var/home), and the tmpfiles snippet to the deployment etc.
+// CreateUser on a real-shaped ostree sysroot: the account and the tmpfiles
+// snippet go to the deployment etc.
 func TestCreateUser_OstreeFixture(t *testing.T) {
 	fx := deploytest.Ostree(t)
 	calls := realFileCommands(t)
 	if err := post.CreateUser(fx.Path, post.UserConfig{Username: "ada", Groups: []string{"wheel", "nope"}}); err != nil {
 		t.Fatal(err)
 	}
-	if fi, err := os.Stat(filepath.Join(fx.Var, "home")); err != nil || !fi.IsDir() {
-		t.Errorf("stateroot home: %v", err)
-	}
 	if _, err := os.Stat(filepath.Join(fx.Etc, "tmpfiles.d", "fisherman-home-ada.conf")); err != nil {
 		t.Errorf("tmpfiles snippet in the deployment etc: %v", err)
 	}
-	joined := strings.Join(*calls, "\n")
-	if !strings.Contains(joined, "chroot "+fx.Root+" useradd --create-home --shell /bin/bash --groups wheel ada") {
-		t.Errorf("useradd did not run in the deployment root with the groups the image has:\n%s", joined)
+	group, err := os.ReadFile(filepath.Join(fx.Etc, "group"))
+	if err != nil || !strings.Contains(string(group), "wheel:x:10:ada\n") {
+		t.Errorf("not in the wheel group of the deployment: %q, %v", group, err)
+	}
+	if joined := strings.Join(*calls, "\n"); strings.Contains(joined, "useradd") {
+		t.Errorf("useradd ran on an ostree target:\n%s", joined)
 	}
 	assertNoStrays(t, fx)
 }

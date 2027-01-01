@@ -305,7 +305,7 @@ func startedSteps(evs []Event) []string {
 }
 
 func TestInstallHappyStream(t *testing.T) {
-	e := newEnv(t, "")
+	e := newEnv(t, "fixed-key")
 	evs, err := install(t, e.client(t), goodConfig())
 	if err != nil {
 		t.Fatal(err)
@@ -350,6 +350,88 @@ func TestInstallHappyStream(t *testing.T) {
 		b.WriteByte('\n')
 	}
 	golden(t, "fisherman_install_happy.jsonl", b.String())
+}
+
+// TestInstallReturnsARecoveryKey: complete carries a key that is on the disk,
+// and no other event does. A frontend with a key of its own replaces it.
+func TestInstallReturnsARecoveryKey(t *testing.T) {
+	const own = "mine"
+	for name, tc := range map[string]struct {
+		enc     map[string]any
+		unlock  string
+		refused string
+	}{
+		"tpm only":   {map[string]any{"type": "tpm2_luks"}, "", "wrong"},
+		"passphrase": {map[string]any{"type": "tpm2_luks_passphrase", "passphrase": "pw-12345"}, "pw-12345", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, "")
+			cfg := goodConfig()
+			cfg["encryption"] = tc.enc
+			evs, err := install(t, e.client(t), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range evs[:len(evs)-1] {
+				if ev.RecoveryKey != nil || ev.LUKSNode != nil {
+					t.Fatalf("%s carries the key", ev.Event)
+				}
+			}
+			last := evs[len(evs)-1]
+			if last.LUKSNode == nil || *last.LUKSNode != "/dev/nvme0n1p3" || last.RecoveryKey == nil {
+				t.Fatalf("complete: node %v, key set %v", last.LUKSNode, last.RecoveryKey != nil)
+			}
+			enroll := func(unlock, key string) error {
+				return e.client(t).Call(IfaceCryptEnroll+".Enroll", map[string]any{"node": *last.LUKSNode,
+					"mechanism": "recovery", "unlockPassword": unlock, "recoveryKey": key}, nil)
+			}
+			if enroll(tc.refused, own) == nil {
+				t.Errorf("the password %q opened the disk", tc.refused)
+			}
+			if err := enroll(tc.unlock, own); err != nil {
+				t.Fatalf("a frontend cannot enrol its own key: %v", err)
+			}
+			if enroll(last.RecoveryKey.Reveal(), own) == nil {
+				t.Error("the key that nobody saw still opens the disk")
+			}
+			if err := enroll(own, own); err != nil {
+				t.Errorf("the new key does not open the disk: %v", err)
+			}
+		})
+	}
+	t.Run("later", func(t *testing.T) {
+		e := newEnv(t, "")
+		cfg := goodConfig()
+		cfg["encryption"] = map[string]any{"type": "luks_passphrase", "passphrase": ""}
+		evs, err := install(t, e.client(t), cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last := evs[len(evs)-1]; last.RecoveryKey != nil || last.LUKSNode == nil {
+			t.Errorf("key set %v, node %v: the frontend enrols the credentials", last.RecoveryKey != nil, last.LUKSNode)
+		}
+	})
+}
+
+// TestStepWeights: the step that moves the bytes has most of the bar.
+func TestStepWeights(t *testing.T) {
+	for scenario, want := range map[string]string{"": StepPartition, "handoff-migrate": StepInstallOS} {
+		evs, err := install(t, newEnv(t, scenario).client(t), goodConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		from := map[string]int{}
+		for _, ev := range evs {
+			switch ev.Event {
+			case EvStepStarted:
+				from[*ev.StepID] = ev.OverallPct
+			case EvStepFinished:
+				if got := ev.OverallPct - from[*ev.StepID]; (got > 50) != (*ev.StepID == want) {
+					t.Errorf("%q: %s takes %d %% of the bar", scenario, *ev.StepID, got)
+				}
+			}
+		}
+	}
 }
 
 func TestInstallStepsFollowEncryption(t *testing.T) {

@@ -40,7 +40,9 @@ const cleanupTimeout = 3 * time.Minute
 //	partition        systemd-repart writes the target GPT and copies every
 //	                 medium partition with CopyBlocks= (this is where the
 //	                 bytes move; the root lands in LUKS2)
-//	luks             the user's passphrase replaces the empty keyslot
+//	luks             the user's passphrase replaces the install key and a
+//	                 recovery key is added; for a TPM-only disk the recovery
+//	                 key replaces the install key
 //	tpm2_enroll      the TPM2 token repart sealed to PCR 7 is verified
 //	mount            the root is unlocked, every copied filesystem gets a
 //	                 fresh UUID, then root, /boot and the ESP are mounted
@@ -114,10 +116,10 @@ type installRun struct {
 	emptySlot   int64  // the slot of the transient key (transient_key.go)
 	haveEmpty   bool   // the transient key slot exists
 	keepEmpty   bool   // leave it (SysInstall Run: gnome-setup replaces it)
-	wipeEmpty   bool   // wipe it after the work (TPM only, no passphrase)
 	tkey        []byte // the transient key repart encrypted with
 	tkeyPath    string // its file on the daemon's tmpfs
 	userPass    []byte // the enrolled passphrase; nil when none
+	recoveryKey []byte // the enrolled recovery key; nil when the frontend enrols one
 	tokenTPM2   bool
 	mapper      string
 	rootDev     string
@@ -252,13 +254,8 @@ func (c *installRun) validateDevice(ctx context.Context) error {
 	if enc.Passphrase != nil && enc.Passphrase.Reveal() != "" {
 		c.userPass = []byte(enc.Passphrase.Reveal())
 	}
-	switch {
-	case enc.Passphrase != nil && enc.Passphrase.Reveal() == "":
-		// io.systemd.SysInstall Run: the empty slot stays for gnome-setup.
-		c.keepEmpty = true
-	case enc.Passphrase == nil:
-		c.wipeEmpty = true // TPM only
-	}
+	// io.systemd.SysInstall Run: the install key's slot stays for gnome-setup.
+	c.keepEmpty = enc.Passphrase != nil && enc.Passphrase.Reveal() == ""
 	if enc.Type == "tpm2_luks_passphrase" && c.userPass == nil && !c.keepEmpty {
 		return c.fail(ReasonUnsupported, ActionChangeSettings, "a passphrase is required for tpm2_luks_passphrase")
 	}
@@ -805,11 +802,51 @@ func (c *installRun) enrollLUKS(ctx context.Context) error {
 		}
 		c.haveEmpty = false
 		c.dropTransientKey()
+		err = c.enrollRecoveryKey(ctx, c.userPass)
+	} else if !c.keepEmpty {
+		// TPM only: the recovery key takes the place of the install key.
+		err = c.enrollRecoveryKey(ctx, c.tkey, c.emptySlot)
 	}
+	if err != nil {
+		return err
+	}
+	c.rep.Volume(c.rootPart, Secret(c.recoveryKey))
 	if c.keepEmpty {
 		c.rep.Warn(StepLUKS, "until a recovery key replaces it, the disk opens only with a key that this live session holds")
 	}
 	c.rep.Progress(StepLUKS, 100, "")
+	return nil
+}
+
+// enrollRecoveryKey makes a recovery key and puts it on the disk. wipe names
+// the slot of the install key, when that is what unlock opens.
+func (c *installRun) enrollRecoveryKey(ctx context.Context, unlock []byte, wipe ...int64) error {
+	key, err := crypt.GenerateRecoveryKey()
+	if err != nil {
+		return c.fail(ReasonInternal, ActionReportBug, "making the recovery key: %v", err)
+	}
+	res, err := c.r.enroller().Enroll(ctx, crypt.EnrollOpts{
+		Node: c.rootPart, Mechanism: crypt.MechRecovery, RecoveryKey: key,
+		Unlock: crypt.Unlock{Secret: unlock}, WipeSlots: wipe,
+	})
+	if err != nil {
+		return c.stepFail(err, ReasonLUKSError, ActionRetry, "enrolling the recovery key")
+	}
+	c.recoveryKey = key
+	if len(wipe) > 0 {
+		c.haveEmpty = false
+		c.dropTransientKey()
+	}
+	slot := res.Slot
+	if slot == nil && len(wipe) > 0 {
+		slot = &wipe[0] // no new number: the key took the slot that was wiped
+	}
+	if slot == nil {
+		return c.fail(ReasonLUKSError, ActionRetry, "the recovery key has no keyslot")
+	}
+	if err := c.r.writeRecoverySlot(c.luksUUID, *slot); err != nil {
+		return c.fail(ReasonInternal, ActionReportBug, "storing the slot of the recovery key: %v", err)
+	}
 	return nil
 }
 
@@ -844,8 +881,10 @@ func (c *installRun) unlockRoot(ctx context.Context) error {
 	c.mapper = "fishermand-" + hex.EncodeToString(id[:])
 	key := c.userPass
 	if key == nil {
-		// Only the transient key slot is left (TPM only, or SysInstall Run).
-		key = c.tkey
+		key = c.recoveryKey // TPM only
+	}
+	if key == nil {
+		key = c.tkey // SysInstall Run
 	}
 	// The open ignores a Cancel: a cryptsetup killed after it made the
 	// mapping reports failure, and the cleanup would leave the volume open.
@@ -1190,7 +1229,7 @@ func (c *installRun) bootloader(ctx context.Context) error {
 		return nil
 	}
 	_, err := c.runCmd(ctx, CmdOpts{}, "efibootmgr", "--create", "--disk", c.plan.Disk.Path,
-		"--part", strconv.Itoa(c.espPartNo), "--label", bootLabel(c.deployments), "--loader", c.report.Loader)
+		"--part", strconv.Itoa(c.espPartNo), "--label", bootLabel(append(slices.Clone(c.deployments), filepath.Join("/", c.r.Root))), "--loader", c.report.Loader)
 	if err != nil {
 		// The disk still boots from the removable path; do not fail a
 		// finished install for NVRAM trouble.
@@ -1205,7 +1244,8 @@ const defaultBootLabel = "TunaOS"
 
 // bootLabel is the firmware entry label: NAME of the installed image's
 // os-release (etc first, then usr/lib, as systemd reads them), so a Bonito
-// install boots an entry called "Bonito". The image's branding check
+// install boots an entry called "Bonito". The caller puts the running system,
+// which the install copies, last: a composefs state directory has no /usr. The image's branding check
 // (tunaos-branding-contract boot.efi) fails on any other label.
 func bootLabel(deployments []string) string {
 	for _, d := range deployments {
@@ -1256,30 +1296,12 @@ func (c *installRun) finalize(ctx context.Context) error {
 		return c.stepFail(err, ReasonInternal, ActionRetry, "unmounting the target")
 	}
 	c.rep.Progress(StepFinalize, 60, "")
-	if err := c.wipeInstallKey(ctx, StepFinalize); err != nil {
-		return err
-	}
 	if err := c.refuseEmptyPassphrase(ctx); err != nil {
 		return err
 	}
 	c.finalized = true
 	c.removeWork()
 	c.rep.Progress(StepFinalize, 100, "")
-	return nil
-}
-
-// wipeInstallKey removes the install key's slot when the TPM alone unlocks the
-// disk.
-func (c *installRun) wipeInstallKey(ctx context.Context, step string) error {
-	if !c.wipeEmpty || !c.haveEmpty {
-		return nil
-	}
-	if err := c.r.enroller().WipeSlots(ctx, c.rootPart, crypt.Unlock{Secret: c.tkey}, c.emptySlot); err != nil {
-		return c.stepFail(err, ReasonLUKSError, ActionRetry, "removing the install key")
-	}
-	c.haveEmpty = false
-	c.dropTransientKey()
-	c.rep.Warn(step, "only the TPM unlocks this disk: add a recovery key before changing firmware settings")
 	return nil
 }
 
@@ -1355,6 +1377,7 @@ func (c *installRun) cleanup(rep Reporter) {
 	}
 	// A failed install leaves nothing to unlock later.
 	c.dropTransientKey()
+	_ = c.r.forgetRecoverySlot(c.luksUUID)
 	rep.Progress(StepCleanup, 100, "")
 	rep.Done(StepCleanup)
 }

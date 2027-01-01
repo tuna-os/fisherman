@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tuna-os/fisherman/internal/accounts"
 	"github.com/tuna-os/fisherman/internal/sha512crypt"
 )
 
@@ -172,16 +173,31 @@ func (r Real) dropFilesToCopyOver(d string, rels []string) error {
 }
 
 // createUser adds the account to the deployment's /etc. The home directory
-// is not created with useradd -m: on an ostree system /home is a symlink
-// into /var, which is not part of the deployment. A tmpfiles.d entry
-// creates it from /etc/skel at first boot instead, owned by the new user.
+// is not created with useradd -m: on an ostree or composefs system /home is a
+// symlink into /var, which is not part of the deployment. A tmpfiles.d entry
+// creates it at first boot instead, owned by the new user.
 func (r Real) createUser(d string, u *User) error {
-	admin := ""
-	if u.Admin == nil || *u.Admin {
-		admin = adminGroup(d)
+	if err := seedPasswdFiles(d); err != nil {
+		return err
 	}
-	// addUser, not `useradd --root`, which fails on EL10 (see useradd.go).
-	if err := addUser(d, u, admin); err != nil {
+	var groups []string
+	if u.Admin == nil || *u.Admin {
+		if g := adminGroup(d); g != "" {
+			groups = []string{g}
+		}
+	}
+	shell, skel := "/bin/bash", true
+	if r.isNixOS(d) {
+		// NixOS has no /bin/bash, and an image without /etc/skel: a tmpfiles
+		// C line from there fails and leaves no home directory.
+		shell, skel = "/run/current-system/sw/bin/bash", isDir(filepath.Join(d, "etc/skel"))
+	}
+	fullName := ""
+	if u.FullName != nil {
+		fullName = *u.FullName
+	}
+	// accounts.Add, not `useradd --root`, which fails on EL10.
+	if err := accounts.Add(d, u.Username, fullName, shell, groups); err != nil {
 		return err
 	}
 	if u.Password != nil && u.Password.Reveal() != "" {
@@ -193,7 +209,7 @@ func (r Real) createUser(d string, u *User) error {
 		if err != nil {
 			return fmt.Errorf("hashing the password: %w", err)
 		}
-		if err := setShadowHash(filepath.Join(d, "etc", "shadow"), u.Username, hash); err != nil {
+		if err := accounts.SetShadowHash(filepath.Join(d, "etc", "shadow"), u.Username, hash); err != nil {
 			return err
 		}
 	}
@@ -202,10 +218,57 @@ func (r Real) createUser(d string, u *User) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	create := fmt.Sprintf("C %[2]s 0700 %[1]s %[1]s - /etc/skel", u.Username, home)
+	if !skel {
+		create = fmt.Sprintf("d %[2]s 0700 %[1]s %[1]s -", u.Username, home)
+	}
 	tmp := fmt.Sprintf("# Written by the installer: the home directory of %[1]s.\n"+
-		"C %[2]s 0700 %[1]s %[1]s - /etc/skel\n"+
-		"Z %[2]s - %[1]s %[1]s -\n", u.Username, home)
+		"%[3]s\nZ %[2]s - %[1]s %[1]s -\n", u.Username, home, create)
 	return os.WriteFile(filepath.Join(dir, "tunaos-home-"+u.Username+".conf"), []byte(tmp), 0o644)
+}
+
+// seedPasswdFiles creates minimal passwd, group and shadow files when a
+// deployment has none of them: on a NixOS composefs image userborn writes them
+// at the first boot, not the image build. userborn then adds the accounts of
+// the image and keeps this one and its groups (services.userborn with
+// users.mutableUsers). wheel has the GID of nixpkgs (misc/ids.nix), because
+// userborn keeps the GID of a group that exists.
+func seedPasswdFiles(d string) error {
+	etc := filepath.Join(d, "etc")
+	passwdPath := filepath.Join(etc, "passwd")
+	groupPath := filepath.Join(etc, "group")
+	shadowPath := filepath.Join(etc, "shadow")
+	if fileExists(passwdPath) || fileExists(groupPath) || fileExists(shadowPath) {
+		return nil
+	}
+	if err := os.MkdirAll(etc, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(passwdPath, []byte("root:x:0:0:root:/root:/bin/sh\n"), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(groupPath, []byte("root:x:0:\nwheel:x:1:\n"), 0o644); err != nil {
+		return err
+	}
+	return os.WriteFile(shadowPath, []byte("root:*:19000:0:99999:7:::\n"), 0o640)
+}
+
+// isNixOS reads os-release of the target. A composefs target has no /usr
+// outside its image, and its /etc/os-release can be a link into the image: then
+// the running system answers, because the install is a copy of it.
+func (r Real) isNixOS(d string) bool {
+	for _, dir := range []string{d, filepath.Join("/", r.Root)} {
+		for _, rel := range []string{"etc/os-release", "usr/lib/os-release"} {
+			data, err := os.ReadFile(filepath.Join(dir, rel))
+			if err != nil {
+				continue
+			}
+			if id := osReleaseValue(string(data), "ID"); id != "" {
+				return id == "nixos"
+			}
+		}
+	}
+	return false
 }
 
 // adminGroup is the group that grants administrator rights on the image:
@@ -425,31 +488,4 @@ fi
 	b.WriteString(`mkdir -p "$(dirname "$done")" && : >"$done"
 `)
 	return b.String()
-}
-
-// setShadowHash replaces the password field of user in a shadow file and
-// keeps the file's mode.
-func setShadowHash(path, user, hash string) error {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	fi, err := os.Stat(path)
-	if err != nil {
-		return err
-	}
-	lines := strings.Split(string(b), "\n")
-	found := false
-	for i, l := range lines {
-		f := strings.Split(l, ":")
-		if len(f) > 1 && f[0] == user {
-			f[1] = hash
-			lines[i] = strings.Join(f, ":")
-			found = true
-		}
-	}
-	if !found {
-		return fmt.Errorf("%s has no entry for %s", path, user)
-	}
-	return os.WriteFile(path, []byte(strings.Join(lines, "\n")), fi.Mode().Perm())
 }

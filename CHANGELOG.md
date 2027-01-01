@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ✨ Added
 
+- **fishermand puts a recovery key on the disk during the install** and returns
+  it in the `complete` event with the encrypted partition (`recoveryKey`,
+  `luksNode`). A disk that only the TPM opened had no second way in until a
+  frontend enrolled one (tuna-os/installer#502). Frontends that enrol their own
+  key keep working. The progress bar now follows the copy.
+- **Encrypted installs of image-only boot systems** (Icefish, NixOS composefs;
+  tuna-os/installer#524). When the ESP holds only UKIs, fishermand leaves the
+  sealed command line and `/etc/crypttab` alone, and systemd finds and unlocks
+  the root by itself. The account gets a shell and a home that exist on NixOS.
 - **A systemd-boot install gets the image's distro shim** (#617). When the
   source image ships a shim under `/usr/lib/tunaos/secure-boot/distro/` and a
   signed systemd-boot, the ESP gets shim as the fallback loader and the
@@ -40,6 +49,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and fishermand itself, and the install never started (tuna-os/tunaOS#5352).
   fisherman now finds the users of the disk in `/proc` itself. It also covers
   the partitions, and it only names a process that has the disk device open.
+- **An ostree install no longer runs the target's `useradd` or `chpasswd`**
+  (#627), which failed in the chroot on `yellowfin:niri`. fisherman writes the
+  account files itself. A plain-text password is now stored as SHA-512 crypt,
+  not in the image's default scheme. The home directory is made at the first
+  boot, not during the install.
 - **fishermand releases a disk before it erases it.** With an old LVM group,
   RAID array, swap area, open volume or mount on the disk, fishermand wiped
   it and then failed with "Failed to reread partition table: Device or

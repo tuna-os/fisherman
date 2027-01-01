@@ -266,6 +266,8 @@ type fakeCrypt struct {
 	lines []string
 	slots []int
 	tpm   bool
+	// failEnroll: systemd-cryptenroll fails.
+	failEnroll bool
 }
 
 func (f *fakeCrypt) Run(_ context.Context, name string, args []string, stdin []byte, unlock crypt.Unlock) ([]byte, error) {
@@ -295,6 +297,8 @@ func (f *fakeCrypt) Run(_ context.Context, name string, args []string, stdin []b
 			token = `"0":{"type":"systemd-tpm2","keyslots":["1"]}`
 		}
 		return fmt.Appendf(nil, `{"keyslots":{%s},"tokens":{%s}}`, strings.Join(slots, ","), token), nil
+	case name == "systemd-cryptenroll" && f.failEnroll:
+		return nil, errors.New("exit status 1")
 	case name == "systemd-cryptenroll":
 		for _, a := range args {
 			if v, ok := strings.CutPrefix(a, "--wipe-slot="); ok {
@@ -335,6 +339,8 @@ type recReporter struct {
 	mu        sync.Mutex
 	events    []string
 	commitErr error
+	node      string
+	key       Secret
 }
 
 func (r *recReporter) add(s string) {
@@ -350,6 +356,9 @@ func (r *recReporter) Progress(step string, pct int, msg string) {
 }
 func (r *recReporter) Warn(step, msg string) { r.add("warn " + step + ": " + msg) }
 func (r *recReporter) Done(step string)      { r.add("done " + step) }
+func (r *recReporter) Volume(node string, key Secret) {
+	r.node, r.key = node, key
+}
 func (r *recReporter) Commit() error {
 	r.add("commit")
 	return r.commitErr
@@ -475,17 +484,17 @@ func TestRealInstallPassphrase(t *testing.T) {
 			t.Errorf("a secret reached an event: %s", e)
 		}
 	}
-	// the empty keyslot is gone, the passphrase is in
-	if len(fx.crypt.slots) != 1 || fx.crypt.slots[0] != 0 {
-		t.Errorf("slots = %v, want only the new passphrase slot", fx.crypt.slots)
+	// the install key is gone, the passphrase and the recovery key are in
+	if !slices.Equal(fx.crypt.slots, []int{0, 1}) || rep.key == "" {
+		t.Errorf("slots = %v, recovery key set %v", fx.crypt.slots, rep.key != "")
 	}
 	if len(fx.fatSet) != 1 {
 		t.Errorf("FAT serial set on %v, want only the ESP", fx.fatSet)
 	}
-	// the scratch tree is gone
+	// the scratch tree is gone; the slot number of the recovery key stays
 	if _, err := os.Stat(fx.work); err == nil {
 		entries, _ := os.ReadDir(fx.work)
-		if len(entries) != 0 {
+		if len(entries) != 1 || entries[0].Name() != recoverySlotDir {
 			t.Errorf("scratch tree left behind: %v", entries)
 		}
 	}
@@ -920,23 +929,62 @@ func TestRealEnrollUsesTheTransientKey(t *testing.T) {
 	}
 }
 
-// TestRealInstallTPMOnly: tpm2_luks without a passphrase wipes the transient
-// key slot at the end, so only the TPM unlocks the disk.
+// TestRealInstallTPMOnly: the recovery key takes the place of the install key
+// in the luks step, so the TPM is never the only way in, and the install
+// returns the key (tuna-os/installer#502).
 func TestRealInstallTPMOnly(t *testing.T) {
 	fx := newInstallFixture(t, true)
 	rep := &recReporter{}
-	plan := fixturePlan(Encryption{Type: "tpm2_luks"})
-	if err := fx.real.Install(context.Background(), plan, rep); err != nil {
+	if err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "tpm2_luks"}), rep); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if contains(fx.crypt.slots, 0) {
-		t.Errorf("slots = %v: the transient key slot must be wiped", fx.crypt.slots)
+	if !slices.Equal(fx.crypt.slots, []int{0, 1}) {
+		t.Errorf("slots = %v, want the recovery key and the TPM", fx.crypt.slots)
+	}
+	if rep.node != "/dev/fake1p4" || len(rep.key.Reveal()) != 71 {
+		t.Errorf("volume = %q, key of %d bytes", rep.node, len(rep.key.Reveal()))
+	}
+	lines := strings.Join(fx.crypt.lines, "\n")
+	if want := "systemd-cryptenroll --wipe-slot=0 --password /dev/fake1p4 <new secret 71 bytes> <unlock secret 64 bytes>"; !strings.Contains(lines, want) {
+		t.Errorf("the recovery key did not replace the install key:\n%s", lines)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(fx.work, "luks-transient")); len(entries) != 0 {
 		t.Errorf("TPM only kept a transient key: %v", entries)
 	}
-	if !strings.Contains(strings.Join(rep.events, "\n"), "only the TPM unlocks") {
-		t.Errorf("no warning about TPM-only:\n%v", rep.events)
+	if strings.Contains(lines+fx.cmd.normalized()+strings.Join(rep.events, "\n"), rep.key.Reveal()) {
+		t.Error("the recovery key reached a command line or an event")
+	}
+
+	// A frontend that does not know the field enrols its own key with the
+	// empty password. The TPM opens the disk, and the unseen key goes.
+	for i, want := range []string{
+		"systemd-cryptenroll --wipe-slot=0 --password /dev/fake1p4 <new secret 71 bytes>",
+		"systemd-cryptenroll --password /dev/fake1p4 <new secret 71 bytes> <unlock secret 0 bytes>",
+	} {
+		fx.crypt.lines = nil
+		if _, err := fx.real.Enroll(context.Background(), EnrollParams{Node: "/dev/fake1p4", Mechanism: MechRecovery,
+			UnlockPassword: ptr(Secret(""))}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(fx.crypt.lines, "\n") + "\n"; !strings.Contains(got, want+"\n") {
+			t.Errorf("enrol %d: no %q in\n%s", i+1, want, got)
+		}
+	}
+}
+
+// TestRealInstallRecoveryKeyFails: no install completes without the key, and
+// a failed one leaves no key behind.
+func TestRealInstallRecoveryKeyFails(t *testing.T) {
+	fx := newInstallFixture(t, true)
+	fx.crypt.failEnroll = true
+	rep := &recReporter{}
+	err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "tpm2_luks"}), rep)
+	var ie *InstallError
+	if !errors.As(err, &ie) || ie.Step != StepLUKS || ie.Reason != ReasonLUKSError {
+		t.Fatalf("err = %v", err)
+	}
+	if entries, _ := os.ReadDir(fx.work); len(entries) != 0 || rep.key != "" {
+		t.Errorf("left behind: %v, key set %v", entries, rep.key != "")
 	}
 }
 
@@ -1251,5 +1299,173 @@ func TestCopyProgressNextPartitionCompletesTheEarlierOnes(t *testing.T) {
 		if len(rep.pcts) == 0 || rep.pcts[len(rep.pcts)-1] != 52 {
 			t.Errorf("%s: progress = %v, want it to end at 52", name, rep.pcts)
 		}
+	}
+}
+
+// TestRealInstallIcefishComposefsUKI exercises a 2-partition (ESP + ext4 root)
+// composefs UKI medium with an uninitialized /etc (no /etc/passwd, /etc/group,
+// /etc/shadow, or /etc/skel): the sealed UKI entry stays untouched without
+// rd.luks.name or /etc/crypttab, medium-live artifacts are removed, and the
+// user account lands in state/deploy/<digest>/etc with wheel and the NixOS shell.
+func TestRealInstallIcefishComposefsUKI(t *testing.T) {
+	fx := newInstallFixture(t, true)
+	const (
+		ukiPath = "EFI/Linux/bootc/bootc_composefs-abc123.efi"
+		ukiConf = "title Icefish 26.11\nefi /EFI/Linux/bootc/bootc_composefs-abc123.efi\nsort-key icefish\nversion 1\n"
+		espDev  = "/dev/fake1p2"
+		rootDev = "/dev/fake1p3"
+		depDir  = "state/deploy/abc123/"
+	)
+	keep := map[string]string{}
+	var mntRoot, mntEFI string
+	fx.cmd.hook = func(_ context.Context, name string, args []string, _ CmdOpts) ([]byte, error, bool) {
+		switch name {
+		case "sfdisk":
+			disk := args[len(args)-1]
+			if strings.HasSuffix(disk, "fakemed") {
+				return []byte(fmt.Sprintf(`{"partitiontable":{"label":"gpt","sectorsize":512,"firstlba":2048,"lastlba":6291422,"partitions":[
+ {"node":%q,"start":2048,"size":204800,"type":"C12A7328-F81F-11D2-BA4B-00A0C93EC93B","uuid":"AAAAAAAA-0000-4000-8000-000000000001","name":"EFI-SYSTEM"},
+ {"node":%q,"start":206848,"size":5560000,"type":"4F68BCE3-E8CD-4DB1-96E7-FBCAF984B709","uuid":"AAAAAAAA-0000-4000-8000-000000000002","name":"root"}]}}`,
+					fx.cmd.mediumNode(1), fx.cmd.mediumNode(2))), nil, true
+			}
+			return nil, nil, false
+		case "lsblk":
+			if len(args) > 0 && args[0] == "-rno" {
+				return []byte("fakemed\n"), nil, true
+			}
+			return nil, nil, false
+		case "systemd-repart":
+			var defs string
+			for _, a := range args {
+				if v, ok := strings.CutPrefix(a, "--definitions="); ok {
+					defs = v
+				}
+			}
+			return []byte(fmt.Sprintf(`[
+{"type":"esp","label":"EFI-SYSTEM","uuid":"u1","partno":1,"file":"%[1]s/01-copy.conf","node":%[2]q,"activity":"create"},
+{"type":"root-x86-64","label":"root","uuid":"u2","partno":2,"file":"%[1]s/02-copy.conf","node":%[3]q,"activity":"create"}]`, defs, espDev, rootDev)), nil, true
+		case "blkid":
+			dev := args[len(args)-1]
+			want := args[2]
+			if want == "TYPE" {
+				if dev == espDev {
+					return []byte("vfat\n"), nil, true
+				}
+				return []byte("ext4\n"), nil, true
+			}
+			fx.cmd.mu.Lock()
+			fx.cmd.uuidCalls[dev]++
+			suffix := map[bool]string{true: "OLD", false: "NEW"}[fx.cmd.uuidCalls[dev]%2 == 1]
+			fx.cmd.mu.Unlock()
+			if dev == espDev {
+				return []byte("ABCD-" + suffix + "\n"), nil, true
+			}
+			return []byte("root-" + suffix + "\n"), nil, true
+		case "mount":
+			dev, dir := args[0], args[1]
+			w := func(rel, text string) {
+				p := filepath.Join(dir, rel)
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if dev == espDev {
+				mntEFI = dir
+				w("EFI/systemd/systemd-bootx64.efi", "sd-boot")
+				w("EFI/BOOT/BOOTX64.EFI", "fallback")
+				w(ukiPath, "sealed-uki")
+				w("EFI/Linux/medium-live/boot.efi", "live-uki")
+				w("EFI/Linux/medium-live/boot.efi.d/live.addon.efi", "live-addon")
+				w("loader/entries/bootc_composefs-abc123.conf", ukiConf)
+				w("loader/entries/medium-live.conf", "title TunaOS Live\nefi /EFI/Linux/medium-live/boot.efi\n")
+			} else {
+				mntRoot = dir
+				w(depDir+"etc/containers/policy.json", "{}\n")
+				w("state/os/default/var/lib/extensions/medium-sysinstall.raw", "sysext")
+				if err := os.Symlink("/nix/store/absent/os-release", filepath.Join(dir, depDir+"etc/os-release")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("/var/lib/icefish/machine-id", filepath.Join(dir, depDir+"etc/machine-id")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return nil, nil, true
+		case "umount":
+			if mntRoot != "" && mntEFI != "" && len(keep) == 0 {
+				snap := func(base, prefix string) {
+					_ = filepath.Walk(base, func(p string, fi os.FileInfo, err error) error {
+						if err != nil {
+							return filepath.SkipDir // the checks below miss the file
+						}
+						if fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+							return nil
+						}
+						rel, _ := filepath.Rel(base, p)
+						b, _ := os.ReadFile(p)
+						keep[prefix+rel] = string(b)
+						return nil
+					})
+				}
+				snap(mntRoot, "")
+				snap(mntEFI, "efi/")
+			}
+			return nil, nil, true
+		}
+		return nil, nil, false
+	}
+
+	// The running system is the image that the install copies.
+	writeFile(t, filepath.Join(fx.root, "etc/os-release"), "NAME=\"Icefish\"\nID=nixos\n")
+	// Point mediumRoot at fakemed2.
+	fx.cmd.mediumNode(2)
+	if err := os.WriteFile(fx.real.CmdlinePath, []byte("root=UUID=0b0b0b0b-0000-4000-8000-000000000002 ro tunaos.live\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(filepath.Join(fx.root, "dev/disk/by-uuid/0b0b0b0b-0000-4000-8000-000000000002"))
+	if err := os.Symlink(fx.cmd.mediumNode(2), filepath.Join(fx.root, "dev/disk/by-uuid/0b0b0b0b-0000-4000-8000-000000000002")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fx.cmd.mediumNode(2), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := fixturePlan(Encryption{Type: "tpm2_luks"})
+	if err := fx.real.Install(context.Background(), plan, &recReporter{}); err != nil {
+		t.Fatalf("Install: %v\n%s", err, fx.cmd.normalized())
+	}
+
+	if got := keep["efi/loader/entries/bootc_composefs-abc123.conf"]; got != ukiConf {
+		t.Errorf("UKI BLS entry was rewritten:\n%s", got)
+	}
+	if got := keep["efi/"+ukiPath]; got != "sealed-uki" {
+		t.Errorf("UKI binary = %q, want sealed-uki", got)
+	}
+	if _, ok := keep[depDir+"etc/crypttab"]; ok {
+		t.Errorf("crypttab must not be written for a UKI-only ESP")
+	}
+	for _, gone := range []string{
+		"efi/loader/entries/medium-live.conf",
+		"efi/EFI/Linux/medium-live/boot.efi",
+		"efi/EFI/Linux/medium-live/boot.efi.d/live.addon.efi",
+		"state/os/default/var/lib/extensions/medium-sysinstall.raw",
+	} {
+		if _, ok := keep[gone]; ok {
+			t.Errorf("medium-only file %s survived", gone)
+		}
+	}
+	for _, want := range []string{depDir + "etc/passwd", depDir + "etc/group", depDir + "etc/shadow"} {
+		if _, ok := keep[want]; !ok {
+			t.Errorf("missing %s on target", want)
+		}
+	}
+	if tmp := keep[depDir+"etc/tmpfiles.d/tunaos-home-ada.conf"]; !strings.Contains(tmp, "d /home/ada 0700 ada ada -") {
+		t.Errorf("tmpfiles = %q", tmp)
+	}
+	cmds := fx.cmd.normalized()
+	if strings.Contains(cmds, "efibootmgr") {
+		t.Errorf("efibootmgr must not run without shim:\n%s", cmds)
 	}
 }

@@ -3,9 +3,9 @@
 // (https://www.akkadia.org/drepper/SHA-crypt.txt), as used by glibc and
 // libxcrypt for /etc/shadow entries.
 //
-// fisherman needs it to hand chpasswd a pre-hashed password (`chpasswd -e`)
-// on targets where chpasswd's own hashing path — PAM — is unavailable, without
-// depending on a host openssl/mkpasswd binary.
+// fisherman needs it to write a password hash into a target's shadow file, or
+// to hand it to `chpasswd -e`, without the target's PAM and without depending
+// on a host openssl/mkpasswd binary.
 package sha512crypt
 
 import (
@@ -44,9 +44,8 @@ const (
 // scheme, following each scheme's field layout in crypt(5). Every layout ends
 // in a hash field drawn from the crypt alphabet; hash lengths are not checked.
 // A plaintext password that merely starts with "$" (e.g. "$ecret$1") must
-// NOT match, so callers hash it in-process instead of handing it to
-// chpasswd -e verbatim (which would store the literal text as the crypt field
-// and lock the account). The same goes for a setting that stops before its
+// NOT match, so callers hash it in-process instead of storing it verbatim
+// (the literal text as the crypt field would lock the account). The same goes for a setting that stops before its
 // hash.
 var hashSetting = regexp.MustCompile(`^\$(?:` +
 	// MD5: salt, hash.
@@ -63,7 +62,7 @@ var hashSetting = regexp.MustCompile(`^\$(?:` +
 	`)\$[./0-9A-Za-z]+$`)
 
 // IsHashSetting reports whether s looks like a complete pre-hashed crypt(3)
-// setting that chpasswd -e can consume verbatim. A ':' (the shadow field
+// setting that can be stored verbatim. A ':' (the shadow field
 // separator), whitespace or a control character anywhere disqualifies it.
 func IsHashSetting(s string) bool {
 	forbidden := func(r rune) bool {

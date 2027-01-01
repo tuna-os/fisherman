@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/tuna-os/fisherman/internal/auth"
+	"github.com/tuna-os/fisherman/internal/handoff"
 	"github.com/tuna-os/fisherman/internal/recipe"
 	"github.com/tuna-os/fisherman/internal/varlink"
 )
@@ -136,7 +137,11 @@ func (s *Service) commit(ctx context.Context) error {
 // events go to emit as they happen. A nil final means the client went away
 // (the install was cancelled and cleaned up, and nobody is listening).
 func (s *Service) runInstall(ctx context.Context, plan InstallPlan, emit func(Event)) Event {
-	rep := newReporter(plan, emit)
+	weights := copyWeights
+	if d, err := s.exec.DecideHandoff(ctx); err == nil && d.Mode == handoff.ModeMigrate {
+		weights = migrateWeights
+	}
+	rep := newReporter(plan, weights, emit)
 	rep.commit = func() error { return s.commit(ctx) }
 	s.log.Info("install started", "disk", plan.Disk.Path, "erase", plan.Erase,
 		"encryption", plan.Encryption.Type)
@@ -146,7 +151,7 @@ func (s *Service) runInstall(ctx context.Context, plan InstallPlan, emit func(Ev
 	case err == nil:
 		rep.finish()
 		s.log.Info("install complete", "disk", plan.Disk.Path)
-		return Event{Event: EvComplete, OverallPct: 100, Message: ptr("Installation complete")}
+		return rep.complete()
 	case errors.As(err, &ie):
 		s.log.Warn("install failed", "disk", plan.Disk.Path, "step", ie.Step, "reason", ie.Reason, "message", ie.Message)
 		step := ie.Step
