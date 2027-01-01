@@ -409,7 +409,7 @@ func (m *Mock) Enroll(ctx context.Context, p EnrollParams) (EnrollResult, error)
 	unlocked, others, tpm := false, false, false
 	for _, s := range slots {
 		unlocked = unlocked || s.typ != MechTPM2 && s.secret == unlock
-		others = others || s.typ != MechTPM2 && !(replaces && s.num == own)
+		others = others || s.typ != MechTPM2 && (!replaces || s.num != own)
 		tpm = tpm || s.typ == MechTPM2
 	}
 	unlocked = unlocked || unlock == "" && tpm && !others
