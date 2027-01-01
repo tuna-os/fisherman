@@ -206,6 +206,61 @@ func TestCreateUserComposeFsHashesDollarIdLookalikePassword(t *testing.T) {
 	}
 }
 
+// With no etc/group to check against, no group is dropped: useradd gets all of
+// them and decides.
+func TestCreateUserComposeFsKeepsGroupsWhenGroupFileMissing(t *testing.T) {
+	fakeComposeFsUser(t)
+	var useradd []string
+	inner := runner.RunFn
+	runner.RunFn = func(stdin io.Reader, name string, args ...string) error {
+		if name == "useradd" {
+			useradd = args
+		}
+		return inner(stdin, name, args...)
+	}
+
+	u := UserConfig{Username: "frank", Groups: []string{"wheel", "libvirt"}}
+	if err := CreateUser("sysroot-ignored", u); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if got := strings.Join(useradd, " "); !strings.Contains(got, "--groups wheel,libvirt ") {
+		t.Errorf("useradd args = %q; want --groups wheel,libvirt", got)
+	}
+}
+
+// accounts.Add needs etc/group, so an ostree install fails without it, before
+// any account file is written.
+func TestCreateUserOstreeFailsWhenGroupFileMissing(t *testing.T) {
+	sysroot := t.TempDir()
+	etc := filepath.Join(sysroot, "ostree", "deploy", "default", "deploy", "abc123.0", "etc")
+	if err := os.MkdirAll(etc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(etc, "passwd"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origDeployFn := DeploymentDirFn
+	defer func() { DeploymentDirFn = origDeployFn }()
+	DeploymentDirFn = func(string) (string, error) { return filepath.Dir(etc), nil }
+	origRunFn := runner.RunFn
+	defer func() { runner.RunFn = origRunFn }()
+	runner.RunFn = func(_ io.Reader, name string, args ...string) error {
+		if name == "ls" {
+			_, err := os.Stat(args[len(args)-1])
+			return err
+		}
+		return nil
+	}
+
+	err := CreateUser(sysroot, UserConfig{Username: "ada", Groups: []string{"wheel"}})
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(etc, "group")) {
+		t.Fatalf("CreateUser = %v; want an error that names etc/group", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(etc, "passwd")); err != nil || len(b) != 0 {
+		t.Errorf("passwd = %q, %v; want it untouched", b, err)
+	}
+}
+
 func containsArg(args []string, want string) bool {
 	for _, a := range args {
 		if a == want {

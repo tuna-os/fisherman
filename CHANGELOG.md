@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Fixed
 
+- **An ostree install no longer runs the target's `useradd` or `chpasswd`**
+  (#627), which failed in the chroot on `yellowfin:niri`. fisherman writes the
+  account files itself. A plain-text password is now stored as SHA-512 crypt,
+  not in the image's default scheme. The home directory is made at the first
+  boot, not during the install.
 - **fishermand releases a disk before it erases it.** With an old LVM group,
   RAID array, swap area, open volume or mount on the disk, fishermand wiped
   it and then failed with "Failed to reread partition table: Device or

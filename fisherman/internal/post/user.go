@@ -133,9 +133,10 @@ func createComposeFsUser(root string, u UserConfig, groups []string) error {
 }
 
 // filterExistingGroups drops groups absent from <root>/etc/group. When the
-// group file cannot be read at all, nothing can be verified — keep every
-// group and let account creation decide, rather than silently creating an account
-// with no supplementary groups on a transient read error.
+// group file cannot be read at all, nothing can be verified, so every group is
+// kept rather than silently creating an account with no supplementary groups.
+// Account creation then decides: on composefs, useradd gets all of them; on
+// ostree, accounts.Add needs the same file and fails the install.
 func filterExistingGroups(root string, groups []string) []string {
 	if len(groups) == 0 {
 		return groups

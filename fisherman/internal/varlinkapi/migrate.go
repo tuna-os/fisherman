@@ -349,7 +349,7 @@ func (c *installRun) planMigrate(ctx context.Context) error {
 		return nil
 	}
 	c.medium = m
-	// addUser would refuse the name after the move, where nothing can be undone.
+	// accounts.Add would refuse the name after the move, where nothing can be undone.
 	if u := c.plan.Target.User; u != nil && c.r.accountExists(u.Username) {
 		return c.fail(ReasonUnsupported, ActionChangeSettings,
 			"the live system already has an account %q: choose another user name", u.Username)

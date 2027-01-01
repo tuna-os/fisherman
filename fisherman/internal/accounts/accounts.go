@@ -53,7 +53,7 @@ func Add(d, name, comment, shell string, groups []string) error {
 	if usedName(append(append([]string{}, group...), altGroup...), name) {
 		return fmt.Errorf("group %q already exists", name)
 	}
-	// UID_MIN / GID_MIN of login.defs: 1000 on every base the medium has.
+	// UID_MIN / GID_MIN of login.defs: 1000 on every base that is installed.
 	uid := 1000
 	for usedUID[uid] {
 		uid++
