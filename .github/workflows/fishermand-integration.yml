@@ -63,10 +63,12 @@ jobs:
           ls -l /dev/vtpmx /dev/tpm* || true
 
       # A skip would be green, so the run must name both tests as passed.
+      # --ipc=host: device mapper waits on a semaphore that udevd of the runner
+      # releases, and the container would wait for ever on one of its own.
       - name: Install onto loop devices
         run: |
           set -o pipefail
-          sudo podman run --rm --privileged --net=host \
+          sudo podman run --rm --privileged --net=host --ipc=host \
             -v /dev:/dev -v /run/udev:/run/udev -v "$RUNNER_TEMP:/it" \
             registry.fedoraproject.org/fedora:43 bash -euxc '
               dnf -y -q install --setopt=install_weak_deps=False systemd systemd-udev systemd-repart \
@@ -77,7 +79,7 @@ jobs:
               systemctl --version | head -1
               systemd-cryptenroll --tpm2-device=list
               FISHERMAND_IT_DIR=/var/tmp/it FISHERMAND_IT_TPM2=1 \
-                /it/it.test -test.run "^TestIntegration(InstallEndToEnd|TPM2RecoveryKey)$" -test.v
+                /it/it.test -test.run "^TestIntegration(InstallEndToEnd|TPM2RecoveryKey)$" -test.v -test.timeout 8m
             ' 2>&1 | tee "$RUNNER_TEMP/it.log"
           for t in InstallEndToEnd TPM2RecoveryKey; do
             grep -q -- "--- PASS: TestIntegration$t " "$RUNNER_TEMP/it.log"
