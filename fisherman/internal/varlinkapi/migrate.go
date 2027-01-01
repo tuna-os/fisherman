@@ -158,9 +158,10 @@ type seedMedium struct {
 	disk  string          // its disk, or the loop device medium-sr0 puts on a CD
 	under map[string]bool // every device below the seed, a Ventoy stick included
 	table repart.Table
-	// grub: one ESP and one /boot, the only layout medium-migrate-finish can
-	// make bootable. It refuses any other one only after the move.
-	grub bool
+	// bootable: one ESP, and one /boot (GRUB) or none (systemd-boot). These are
+	// the layouts that medium-migrate-finish can make bootable. It refuses any
+	// other one only after the move.
+	bootable bool
 }
 
 // seedMedium reads the medium from the file that the initrd wrote. With the
@@ -194,12 +195,9 @@ func (r Real) seedMedium(ctx context.Context) (*seedMedium, error) {
 		if backing == "" {
 			continue
 		}
-		if !strings.HasPrefix(backing, "/dev/") {
-			out, err := r.cmd().Run(ctx, "findmnt", []string{"-n", "-o", "SOURCE", "-T", backing}, CmdOpts{})
-			if err != nil {
-				return nil, fmt.Errorf("finding the disk that holds the medium: %w", err)
-			}
-			backing = strings.TrimSpace(string(out))
+		backing, err := r.backingDevice(ctx, filepath.Base(n), backing)
+		if err != nil {
+			return nil, fmt.Errorf("finding the disk that holds the medium: %w", err)
 		}
 		if _, err := below(backing); err != nil {
 			return nil, fmt.Errorf("reading the disk that holds the medium: %w", err)
@@ -220,8 +218,43 @@ func (r Real) seedMedium(ctx context.Context) (*seedMedium, error) {
 			boots++
 		}
 	}
-	m.grub = esps == 1 && boots == 1
+	m.bootable = esps == 1 && boots <= 1
 	return m, nil
+}
+
+// backingDevice is the device that a loop device reads, or that holds the file it
+// reads. The initrd attached the loop, and its mounts are gone since. The kernel
+// then names the path below that mount: a CD is /sr0, not /dev/sr0 (tuna-os/tunaOS
+// run 53068581342).
+func (r Real) backingDevice(ctx context.Context, loop, backing string) (string, error) {
+	if strings.HasPrefix(backing, "/dev/") {
+		return backing, nil
+	}
+	// sysfs has each block device, and no file of a stick is named like one.
+	if name := strings.TrimPrefix(backing, "/"); !strings.Contains(name, "/") {
+		if _, err := os.Stat(filepath.Join(r.sysRoot(), "class/block", name)); err == nil {
+			return "/dev/" + name, nil
+		}
+	}
+	if strings.HasPrefix(backing, "/mapper/") {
+		return "/dev" + backing, nil
+	}
+	out, err := r.cmd().Run(ctx, "findmnt", []string{"-n", "-o", "SOURCE", "-T", backing}, CmdOpts{})
+	if err == nil {
+		return strings.TrimSpace(string(out)), nil
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	out, err = r.cmd().Run(ctx, "losetup", []string{"-n", "--raw", "-O", "BACK-MAJ:MIN", "/dev/" + loop}, CmdOpts{})
+	if err != nil {
+		return "", err
+	}
+	dev, err := os.Readlink(filepath.Join(r.sysRoot(), "dev/block", strings.TrimSpace(string(out))))
+	if err != nil {
+		return "", err
+	}
+	return "/dev/" + filepath.Base(dev), nil
 }
 
 // ---- what this boot already did ---------------------------------------------
@@ -268,7 +301,7 @@ func (r Real) willMigrate(ctx context.Context) (medium *seedMedium, err error) {
 	if err != nil {
 		return nil, &mediumError{err}
 	}
-	if !m.grub {
+	if !m.bootable {
 		return nil, nil
 	}
 	return m, nil
@@ -477,8 +510,13 @@ func (c *installRun) liveFixups(context.Context) error {
 // changed. The first start from the disk then removes the live account and its
 // settings (medium-live-undo in tunaOS). A medium without it leaves them.
 func (c *installRun) liveSessionUndone() bool {
-	found, err := filepath.Glob(filepath.Join(c.mnt("root"), "ostree/deploy/*/var/lib/medium-live/undo/complete"))
-	return err == nil && len(found) > 0
+	for _, v := range []string{"ostree/deploy/*/var", "state/os/*/var"} { // ostree, composefs
+		found, err := filepath.Glob(filepath.Join(c.mnt("root"), v, "lib/medium-live/undo/complete"))
+		if err == nil && len(found) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *installRun) liveBootloader(context.Context) error {
