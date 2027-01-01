@@ -268,8 +268,12 @@ func (e *itEnv) leftovers() []string {
 			}
 		}
 	}
-	if entries, err := os.ReadDir(e.work); err == nil && len(entries) > 0 {
-		left = append(left, fmt.Sprintf("scratch entries %d", len(entries)))
+	entries, _ := os.ReadDir(e.work)
+	for _, entry := range entries {
+		// the number of the recovery key's slot stays for a later Enroll
+		if entry.Name() != recoverySlotDir {
+			left = append(left, "scratch "+entry.Name())
+		}
 	}
 	return left
 }
