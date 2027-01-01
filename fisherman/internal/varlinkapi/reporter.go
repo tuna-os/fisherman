@@ -6,23 +6,27 @@ import "sync"
 // the step index, the total, and the overall percentage, so every backend
 // produces the same stream shape and a bar that never runs backwards.
 type reporter struct {
-	mu    sync.Mutex
-	emit  func(Event)
-	steps []string
-	index map[string]int
-	total int // sum of planned step weights
-	cur   string
-	open  bool // cur started and not done
-	max   int  // highest overallPct sent
+	mu      sync.Mutex
+	emit    func(Event)
+	steps   []string
+	weights map[string]int
+	index   map[string]int
+	total   int // sum of planned step weights
+	cur     string
+	open    bool // cur started and not done
+	max     int  // highest overallPct sent
 	// commit asks the service to refuse Cancel from now on. Nil allows.
 	commit func() error
+
+	luksNode    string
+	recoveryKey Secret
 }
 
-func newReporter(plan InstallPlan, emit func(Event)) *reporter {
-	r := &reporter{emit: emit, steps: PlannedSteps(plan), index: map[string]int{}}
+func newReporter(plan InstallPlan, weights map[string]int, emit func(Event)) *reporter {
+	r := &reporter{emit: emit, weights: weights, steps: PlannedSteps(plan), index: map[string]int{}}
 	for i, s := range r.steps {
 		r.index[s] = i
-		r.total += stepWeights[s]
+		r.total += weights[s]
 	}
 	return r
 }
@@ -36,9 +40,9 @@ func (r *reporter) pct(step string, within int) int {
 	}
 	base := 0
 	for _, s := range r.steps[:i] {
-		base += stepWeights[s]
+		base += r.weights[s]
 	}
-	w := stepWeights[step]
+	w := r.weights[step]
 	p := (base*100 + w*within) / r.total
 	if p > 99 {
 		p = 99
@@ -125,6 +129,26 @@ func (r *reporter) Done(step string) {
 		return
 	}
 	r.finishLocked()
+}
+
+func (r *reporter) Volume(luksNode string, recoveryKey Secret) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.luksNode, r.recoveryKey = luksNode, recoveryKey
+}
+
+// complete is the last event of an install that worked.
+func (r *reporter) complete() Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ev := Event{Event: EvComplete, OverallPct: 100, Message: ptr("Installation complete")}
+	if r.luksNode != "" {
+		ev.LUKSNode = ptr(r.luksNode)
+	}
+	if r.recoveryKey != "" {
+		ev.RecoveryKey = ptr(r.recoveryKey)
+	}
+	return ev
 }
 
 func (r *reporter) Commit() error {

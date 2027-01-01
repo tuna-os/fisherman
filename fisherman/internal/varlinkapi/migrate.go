@@ -373,9 +373,6 @@ func (c *installRun) openForMigrate(ctx context.Context) error {
 	if err := c.unlockRoot(ctx); err != nil {
 		return err
 	}
-	if err := c.wipeInstallKey(ctx, StepMount); err != nil {
-		return err
-	}
 	c.settle(ctx)
 	c.rep.Progress(StepMount, 100, "")
 	return nil

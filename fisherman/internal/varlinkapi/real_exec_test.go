@@ -266,6 +266,8 @@ type fakeCrypt struct {
 	lines []string
 	slots []int
 	tpm   bool
+	// failEnroll: systemd-cryptenroll fails.
+	failEnroll bool
 }
 
 func (f *fakeCrypt) Run(_ context.Context, name string, args []string, stdin []byte, unlock crypt.Unlock) ([]byte, error) {
@@ -295,6 +297,8 @@ func (f *fakeCrypt) Run(_ context.Context, name string, args []string, stdin []b
 			token = `"0":{"type":"systemd-tpm2","keyslots":["1"]}`
 		}
 		return fmt.Appendf(nil, `{"keyslots":{%s},"tokens":{%s}}`, strings.Join(slots, ","), token), nil
+	case name == "systemd-cryptenroll" && f.failEnroll:
+		return nil, errors.New("exit status 1")
 	case name == "systemd-cryptenroll":
 		for _, a := range args {
 			if v, ok := strings.CutPrefix(a, "--wipe-slot="); ok {
@@ -335,6 +339,8 @@ type recReporter struct {
 	mu        sync.Mutex
 	events    []string
 	commitErr error
+	node      string
+	key       Secret
 }
 
 func (r *recReporter) add(s string) {
@@ -350,6 +356,9 @@ func (r *recReporter) Progress(step string, pct int, msg string) {
 }
 func (r *recReporter) Warn(step, msg string) { r.add("warn " + step + ": " + msg) }
 func (r *recReporter) Done(step string)      { r.add("done " + step) }
+func (r *recReporter) Volume(node string, key Secret) {
+	r.node, r.key = node, key
+}
 func (r *recReporter) Commit() error {
 	r.add("commit")
 	return r.commitErr
@@ -475,17 +484,17 @@ func TestRealInstallPassphrase(t *testing.T) {
 			t.Errorf("a secret reached an event: %s", e)
 		}
 	}
-	// the empty keyslot is gone, the passphrase is in
-	if len(fx.crypt.slots) != 1 || fx.crypt.slots[0] != 0 {
-		t.Errorf("slots = %v, want only the new passphrase slot", fx.crypt.slots)
+	// the install key is gone, the passphrase and the recovery key are in
+	if !slices.Equal(fx.crypt.slots, []int{0, 1}) || rep.key == "" {
+		t.Errorf("slots = %v, recovery key set %v", fx.crypt.slots, rep.key != "")
 	}
 	if len(fx.fatSet) != 1 {
 		t.Errorf("FAT serial set on %v, want only the ESP", fx.fatSet)
 	}
-	// the scratch tree is gone
+	// the scratch tree is gone; the slot number of the recovery key stays
 	if _, err := os.Stat(fx.work); err == nil {
 		entries, _ := os.ReadDir(fx.work)
-		if len(entries) != 0 {
+		if len(entries) != 1 || entries[0].Name() != recoverySlotDir {
 			t.Errorf("scratch tree left behind: %v", entries)
 		}
 	}
@@ -920,23 +929,62 @@ func TestRealEnrollUsesTheTransientKey(t *testing.T) {
 	}
 }
 
-// TestRealInstallTPMOnly: tpm2_luks without a passphrase wipes the transient
-// key slot at the end, so only the TPM unlocks the disk.
+// TestRealInstallTPMOnly: the recovery key takes the place of the install key
+// in the luks step, so the TPM is never the only way in, and the install
+// returns the key (tuna-os/installer#502).
 func TestRealInstallTPMOnly(t *testing.T) {
 	fx := newInstallFixture(t, true)
 	rep := &recReporter{}
-	plan := fixturePlan(Encryption{Type: "tpm2_luks"})
-	if err := fx.real.Install(context.Background(), plan, rep); err != nil {
+	if err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "tpm2_luks"}), rep); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
-	if contains(fx.crypt.slots, 0) {
-		t.Errorf("slots = %v: the transient key slot must be wiped", fx.crypt.slots)
+	if !slices.Equal(fx.crypt.slots, []int{0, 1}) {
+		t.Errorf("slots = %v, want the recovery key and the TPM", fx.crypt.slots)
+	}
+	if rep.node != "/dev/fake1p4" || len(rep.key.Reveal()) != 71 {
+		t.Errorf("volume = %q, key of %d bytes", rep.node, len(rep.key.Reveal()))
+	}
+	lines := strings.Join(fx.crypt.lines, "\n")
+	if want := "systemd-cryptenroll --wipe-slot=0 --password /dev/fake1p4 <new secret 71 bytes> <unlock secret 64 bytes>"; !strings.Contains(lines, want) {
+		t.Errorf("the recovery key did not replace the install key:\n%s", lines)
 	}
 	if entries, _ := os.ReadDir(filepath.Join(fx.work, "luks-transient")); len(entries) != 0 {
 		t.Errorf("TPM only kept a transient key: %v", entries)
 	}
-	if !strings.Contains(strings.Join(rep.events, "\n"), "only the TPM unlocks") {
-		t.Errorf("no warning about TPM-only:\n%v", rep.events)
+	if strings.Contains(lines+fx.cmd.normalized()+strings.Join(rep.events, "\n"), rep.key.Reveal()) {
+		t.Error("the recovery key reached a command line or an event")
+	}
+
+	// A frontend that does not know the field enrols its own key with the
+	// empty password. The TPM opens the disk, and the unseen key goes.
+	for i, want := range []string{
+		"systemd-cryptenroll --wipe-slot=0 --password /dev/fake1p4 <new secret 71 bytes>",
+		"systemd-cryptenroll --password /dev/fake1p4 <new secret 71 bytes> <unlock secret 0 bytes>",
+	} {
+		fx.crypt.lines = nil
+		if _, err := fx.real.Enroll(context.Background(), EnrollParams{Node: "/dev/fake1p4", Mechanism: MechRecovery,
+			UnlockPassword: ptr(Secret(""))}); err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Join(fx.crypt.lines, "\n") + "\n"; !strings.Contains(got, want+"\n") {
+			t.Errorf("enrol %d: no %q in\n%s", i+1, want, got)
+		}
+	}
+}
+
+// TestRealInstallRecoveryKeyFails: no install completes without the key, and
+// a failed one leaves no key behind.
+func TestRealInstallRecoveryKeyFails(t *testing.T) {
+	fx := newInstallFixture(t, true)
+	fx.crypt.failEnroll = true
+	rep := &recReporter{}
+	err := fx.real.Install(context.Background(), fixturePlan(Encryption{Type: "tpm2_luks"}), rep)
+	var ie *InstallError
+	if !errors.As(err, &ie) || ie.Step != StepLUKS || ie.Reason != ReasonLUKSError {
+		t.Fatalf("err = %v", err)
+	}
+	if entries, _ := os.ReadDir(fx.work); len(entries) != 0 || rep.key != "" {
+		t.Errorf("left behind: %v, key set %v", entries, rep.key != "")
 	}
 }
 

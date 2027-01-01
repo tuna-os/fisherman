@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -31,8 +32,12 @@ type Mock struct {
 	// transient is the install key of a volume, as the real executor keeps
 	// it (transient_key.go): the empty unlock password stands for it.
 	transient map[string]string
-	actions   []string
-	shutdown  bool
+	// luksNodes names the disk of each LUKS partition, and daemonSlot the slot
+	// of the recovery key that the install enrolled (recovery_key.go).
+	luksNodes  map[string]string
+	daemonSlot map[string]int64
+	actions    []string
+	shutdown   bool
 }
 
 type mockSlot struct {
@@ -47,7 +52,8 @@ var _ Executor = (*Mock)(nil)
 // progress ticks (0 for tests); a UI demo might use 50ms.
 func NewMock(sc Scenario, stepDelay time.Duration) *Mock {
 	m := &Mock{sc: sc, stepDelay: stepDelay,
-		watchers: map[chan DeviceEvent]struct{}{}, volumes: map[string][]mockSlot{}, transient: map[string]string{}}
+		watchers: map[chan DeviceEvent]struct{}{}, volumes: map[string][]mockSlot{}, transient: map[string]string{},
+		luksNodes: map[string]string{}, daemonSlot: map[string]int64{}}
 	m.disks = mockDisks(sc)
 	return m
 }
@@ -247,8 +253,7 @@ func (m *Mock) Install(ctx context.Context, plan InstallPlan, rep Reporter) erro
 		rep.Done(step)
 	}
 	m.record("install:" + plan.Disk.Path)
-	m.createVolume(plan)
-	return nil
+	return m.createVolume(ctx, plan, rep)
 }
 
 func (m *Mock) fail(plan InstallPlan, step string) *InstallError {
@@ -286,34 +291,55 @@ func (m *Mock) fail(plan InstallPlan, step string) *InstallError {
 // createVolume records the LUKS slots a finished install leaves behind.
 // Run (gnome-setup) leaves the transient install key, never an empty
 // password; gnome-setup replaces it over io.systemd.CryptEnroll. The tunaos
-// Install enrols the chosen passphrase.
-func (m *Mock) createVolume(plan InstallPlan) {
+// Install enrols the chosen passphrase and a recovery key. In the scenario
+// recovery-key-error it leaves the recovery key out.
+func (m *Mock) createVolume(ctx context.Context, plan InstallPlan, rep Reporter) error {
 	if plan.Encryption.Type == "" || plan.Encryption.Type == "none" {
-		return
+		return nil
 	}
 	var slots []mockSlot
 	pass := ""
 	if plan.Encryption.Passphrase != nil {
 		pass = plan.Encryption.Passphrase.Reveal()
 	}
+	later := plan.Encryption.Passphrase != nil && pass == ""
+	var key Secret
+	if !later && !m.sc.RecoveryKeyError {
+		var err error
+		if key, err = m.MakeRecoveryKey(ctx); err != nil {
+			return err
+		}
+	}
 	transient := ""
-	if pass == "" {
+	if pass == "" && key == "" {
 		k, err := newTransientKey()
 		if err != nil {
-			return
+			return err
 		}
 		pass, transient = string(k), string(k)
 	}
-	slots = append(slots, mockSlot{num: 0, typ: MechPassword, secret: pass})
+	if pass != "" {
+		slots = append(slots, mockSlot{num: 0, typ: MechPassword, secret: pass})
+	}
 	if plan.Encryption.Type == "tpm2_luks" || plan.Encryption.Type == "tpm2_luks_passphrase" {
 		slots = append(slots, mockSlot{num: 1, typ: MechTPM2})
 	}
+	if key != "" {
+		slots = append(slots, mockSlot{num: 2, typ: MechPassword, secret: key.Reveal()})
+	}
+	node := partNode(plan.Disk.Path, 3)
+	rep.Volume(node, key)
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.luksNodes[node] = plan.Disk.Path
+	if key != "" {
+		m.daemonSlot[plan.Disk.Path] = 2
+	}
 	m.volumes[plan.Disk.Path] = slots
 	if transient != "" {
 		m.transient[plan.Disk.Path] = transient
 	}
-	m.mu.Unlock()
+	return nil
 }
 
 // recoveryAlphabet is systemd's modhex alphabet for recovery keys.
@@ -347,6 +373,9 @@ func (m *Mock) MakeRecoveryKey(context.Context) (Secret, error) {
 func (m *Mock) Enroll(ctx context.Context, p EnrollParams) (EnrollResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if disk, ok := m.luksNodes[p.Node]; ok {
+		p.Node = disk
+	}
 	slots, ok := m.volumes[p.Node]
 	if !ok {
 		return EnrollResult{}, ErrNoDevice
@@ -373,12 +402,17 @@ func (m *Mock) Enroll(ctx context.Context, p EnrollParams) (EnrollResult, error)
 	if t, ok := m.transient[p.Node]; ok && unlock == "" {
 		unlock = t
 	}
-	unlocked := false
+	// As in Real.Enroll: a new recovery key replaces the one of the install,
+	// and the TPM stands for the empty password when nothing else is there.
+	own, replaces := m.daemonSlot[p.Node]
+	replaces = replaces && p.Mechanism == MechRecovery
+	unlocked, others, tpm := false, false, false
 	for _, s := range slots {
-		if s.typ == MechPassword && s.secret == unlock {
-			unlocked = true
-		}
+		unlocked = unlocked || s.typ != MechTPM2 && s.secret == unlock
+		others = others || s.typ != MechTPM2 && !(replaces && s.num == own)
+		tpm = tpm || s.typ == MechTPM2
 	}
+	unlocked = unlocked || unlock == "" && tpm && !others
 	if !unlocked {
 		return EnrollResult{}, ErrPasswordIncorrect
 	}
@@ -405,6 +439,10 @@ func (m *Mock) Enroll(ctx context.Context, p EnrollParams) (EnrollResult, error)
 		secret = key.Reveal()
 	}
 
+	if replaces {
+		p.WipeSlots = append(slices.Clone(p.WipeSlots), own)
+		delete(m.daemonSlot, p.Node)
+	}
 	// Wipe first, as systemd-cryptenroll does, then add.
 	var wiped []int64
 	if len(p.WipeSlots) > 0 {
@@ -455,6 +493,9 @@ func (m *Mock) Enroll(ctx context.Context, p EnrollParams) (EnrollResult, error)
 func (m *Mock) ListSlots(_ context.Context, node string) ([]Slot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if disk, ok := m.luksNodes[node]; ok {
+		node = disk
+	}
 	slots, ok := m.volumes[node]
 	if !ok {
 		return nil, ErrNoDevice

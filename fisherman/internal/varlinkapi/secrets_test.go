@@ -48,7 +48,11 @@ func TestSecretsNeverReachTheLog(t *testing.T) {
 		cfg := goodConfig()
 		cfg["encryption"] = map[string]any{"type": "luks_passphrase", "passphrase": luksPass}
 		cfg["user"] = map[string]any{"username": "alice", "password": userPass}
-		install(t, e.client(t), cfg)
+		evs, _ := install(t, e.client(t), cfg)
+		installKey := "no-key"
+		if k := evs[len(evs)-1].RecoveryKey; k != nil {
+			installKey = k.Reveal()
+		}
 
 		var key struct{ RecoveryKey string }
 		c.Call(IfaceCryptEnroll+".MakeRecoveryKey", nil, &key)
@@ -64,7 +68,7 @@ func TestSecretsNeverReachTheLog(t *testing.T) {
 		if len(logs) < 50 {
 			t.Fatalf("%s: expected a log to check, got %q", scenario, logs)
 		}
-		for _, secret := range []string{luksPass, userPass, newPass, key.RecoveryKey} {
+		for _, secret := range []string{luksPass, userPass, newPass, key.RecoveryKey, installKey} {
 			if secret == "" {
 				t.Fatal("empty secret in the test")
 			}

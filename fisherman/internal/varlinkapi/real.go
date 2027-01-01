@@ -173,9 +173,16 @@ func (r Real) Enroll(ctx context.Context, p EnrollParams) (EnrollResult, error) 
 			}
 		}
 	}
+	var slotFile string
+	if p.Mechanism == MechRecovery {
+		opts.ReplaceSlot, slotFile = r.recoverySlotFor(ctx, p.Node)
+	}
 	res, err := enroller.Enroll(ctx, opts)
 	if err != nil {
 		return EnrollResult{}, mapCryptError(err)
+	}
+	if slotFile != "" {
+		_ = os.Remove(slotFile)
 	}
 	if tkey != nil && len(res.WipedSlots) > 0 {
 		r.forgetTransientKey(ctx, volume, tkeyPath, tkey)

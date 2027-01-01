@@ -1,0 +1,84 @@
+name: fishermand integration (loop devices, software TPM)
+
+# Runs the real executor against loop devices: TestIntegration* in
+# internal/varlinkapi. The TPM is swtpm behind the kernel's vTPM proxy, so
+# systemd-repart and systemd-cryptenroll find it as /dev/tpmrm*. The tools are
+# Fedora's: systemd 255 of the runner has no --unlock-tpm2-device.
+# Not a gate of release.yml, because the path filter leaves commits without a
+# run.
+
+on:
+  pull_request:
+    paths:
+      - fisherman/go.mod
+      - fisherman/internal/crypt/**
+      - fisherman/internal/postfix/**
+      - fisherman/internal/repart/**
+      - fisherman/internal/varlinkapi/**
+      - .github/workflows/fishermand-integration.yml
+  push:
+    branches: [dev]
+    paths:
+      - fisherman/go.mod
+      - fisherman/internal/crypt/**
+      - fisherman/internal/postfix/**
+      - fisherman/internal/repart/**
+      - fisherman/internal/varlinkapi/**
+      - .github/workflows/fishermand-integration.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fishermand-integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  integration:
+    name: fishermand on loop devices
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: fisherman/go.mod
+          cache: false  # fisherman/go.mod has no deps, so there is no go.sum to key a cache on
+
+      - name: Build the test
+        working-directory: fisherman
+        run: CGO_ENABLED=0 go test -c -tags integration -o "$RUNNER_TEMP/it.test" ./internal/varlinkapi
+
+      - name: Load the vTPM proxy
+        run: |
+          sudo modprobe tpm_vtpm_proxy || {
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe tpm_vtpm_proxy
+          }
+          ls -l /dev/vtpmx /dev/tpm* || true
+
+      # A skip would be green, so the run must name both tests as passed.
+      - name: Install onto loop devices
+        run: |
+          set -o pipefail
+          sudo podman run --rm --privileged --net=host \
+            -v /dev:/dev -v /run/udev:/run/udev -v "$RUNNER_TEMP:/it" \
+            registry.fedoraproject.org/fedora:43 bash -euxc '
+              dnf -y -q install --setopt=install_weak_deps=False systemd systemd-udev systemd-repart \
+                cryptsetup swtpm tpm2-tss btrfs-progs dosfstools e2fsprogs util-linux shadow-utils passwd
+              mkdir /tmp/tpm
+              swtpm chardev --vtpm-proxy --tpm2 --tpmstate dir=/tmp/tpm &
+              for _ in $(seq 50); do compgen -G "/dev/tpmrm*" && break; sleep 0.2; done
+              systemctl --version | head -1
+              systemd-cryptenroll --tpm2-device=list
+              FISHERMAND_IT_DIR=/var/tmp/it FISHERMAND_IT_TPM2=1 \
+                /it/it.test -test.run "^TestIntegration(InstallEndToEnd|TPM2RecoveryKey)$" -test.v
+            ' 2>&1 | tee "$RUNNER_TEMP/it.log"
+          for t in InstallEndToEnd TPM2RecoveryKey; do
+            grep -q -- "--- PASS: TestIntegration$t " "$RUNNER_TEMP/it.log"
+          done

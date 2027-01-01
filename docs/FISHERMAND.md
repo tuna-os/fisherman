@@ -129,9 +129,24 @@ Each reply is one event. The last reply has no `continues` flag. It is
 | `warning` | Something went wrong, but the install goes on. |
 | `failed` | Final. Has `stepId`, `reason`, `message` and `nextAction`. |
 | `cancelled` | Final. Cleanup is done. |
-| `complete` | Final. `overallPct` is 100. |
+| `complete` | Final. `overallPct` is 100. Has `luksNode` and, in most installs, `recoveryKey`. |
 
 `overallPct` never goes down. It stops at 99 until `complete`.
+
+`complete` of an encrypted install has two more fields:
+
+- `luksNode` is the encrypted partition, for example `/dev/nvme0n1p3`. Use it
+  for `CryptEnroll.Enroll`.
+- `recoveryKey` is a recovery key that is already on the disk. Show it. Only
+  this event has it, and the daemon does not keep it.
+
+An install with an empty `passphrase` has no `recoveryKey`: the frontend sets
+the passphrase and the recovery key after the install. `SysInstall.Run` is such
+an install, and its stream has no field for a key.
+
+A frontend that does not know `recoveryKey` can enrol its own key as before.
+That key replaces the one of the daemon, which nobody saw. If only the TPM
+opens the disk, the empty `unlockPassword` makes the daemon use the TPM.
 
 **v1 freezes the step ids.** Never rename or reuse one. The v1 set is the
 ten clean-install steps in the table below plus `cleanup`. Ids that the
@@ -253,8 +268,8 @@ with commas, for example `no-tpm,existing-data`. `fishermand
 | `cancel` | The install waits at 50% of `install_os` until `Cancel`. |
 | `no-disks` | No disk at all. `ListCandidateDevices` answers `NoCandidateDevices`. |
 | `low-cpu` | The CPU gate blocks. |
-| `fixed-key` | `MakeRecoveryKey` returns the same key each time. Screenshots use it. |
-| `recovery-key-error` | `MakeRecoveryKey` and the enrolment of a recovery key fail with `ENODEV`. |
+| `fixed-key` | `Install` and `MakeRecoveryKey` return the same key each time. Screenshots use it. |
+| `recovery-key-error` | `complete` has no `recoveryKey`. `MakeRecoveryKey` and the enrolment of a recovery key fail with `ENODEV`. |
 | `enroll-error` | `Enroll` answers `PasswordIncorrect`. |
 | `not-live` | The daemon runs on an installed system: `live.isLive` is false. A frontend then offers images that need a download. |
 | `online-required` | No live image and no offline image: `live.isLive` is false, as in `not-live`. The installer's network walk uses this name. |
@@ -324,7 +339,7 @@ image (ESP, /boot, root).
 |---|---|
 | `validate_device` | The target is a whole, unmounted disk, not the medium, and large enough. |
 | `partition` | `systemd-repart` writes the GPT and copies each medium partition with `CopyBlocks=`. The root lands in LUKS2 (`key-file+tpm2` on PCR 7 for the TPM2 types, else `key-file`). The bytes move here, so this step takes most of the time. Its progress follows the copy (10 to 95 %), from repart's stderr or its `sd_notify` messages, weighed by partition size. If repart fails, the end of its debug log goes to the journal, not to the `failed` event. |
-| `luks` | The user's passphrase replaces the install key's keyslot. |
+| `luks` | The user's passphrase replaces the install key's keyslot, and a recovery key is added. Without a passphrase (TPM only), the recovery key replaces the install key. A disk never has the TPM as its only way in. |
 | `tpm2_enroll` | Checks that repart sealed the TPM2 token. |
 | `mount` | Opens the root, gives each copied filesystem a new UUID (vfat, ext4, btrfs, xfs), then mounts root, /boot and the ESP. A btrfs seed flag is cleared. |
 | `install_os` | Checks for a deployment and a pristine machine-id. |
@@ -342,13 +357,16 @@ Rules and limits:
 - An unencrypted install (`none`) fails at `validate_device` with reason
   `unsupported_config` and next action `change_settings`.
 - An empty passphrase (the SysInstall `Run` path) keeps the install key's
-  slot for the frontend to replace, and the install warns. `tpm2_luks` with
-  no passphrase wipes it at the end, so only the TPM unlocks the disk, and
-  the install warns.
+  slot for the frontend to replace, and the install warns.
+- The install fails when it cannot put the recovery key on the disk.
+- `/run/fishermand/recovery-slot/<LUKS UUID>` has the number of the recovery
+  key's keyslot, never the key. `CryptEnroll.Enroll` reads it to replace a key
+  that nobody saw.
 - `finalize` fails the install when the empty passphrase opens the new
   volume. A failed install deletes its install key.
-- An abandoned install has no known secret. Without a TPM the disk needs a
-  new install. With a TPM it boots on the TPM alone, with no recovery key.
+- An install with an empty passphrase that the frontend abandons has no known
+  secret. Without a TPM the disk needs a new install. With a TPM it boots on
+  the TPM alone, with no recovery key.
 - The new reasons and action are additive: `disk_too_small`,
   `unsupported_config`, `change_settings`.
 - `ConfigureTarget`'s `privacy.locationServices` lands in
@@ -357,7 +375,8 @@ Rules and limits:
   `/etc/tunaos/accessibility.conf`, with a script and an XDG autostart entry
   that apply it once for each account at its first login: the at-spi status
   and its GSettings key, and `cosmic-randr` for the scale where the image has it.
-- The step weights did not change, so the bar sits low during `partition`.
+- The step weights follow the bytes: `partition` has most of the bar for a
+  copy, and `install_os` when the running system moves.
 - `Shutdown` refuses `KExec` and `SoftReboot`.
 
 ## Migrate the running system
@@ -387,7 +406,7 @@ The step ids and their order do not change. This is what each step does:
 | `validate_device` | As for a copy. Also refuses what can fail only after the move: a user name that the live system has, and free space on a disk that already has an ESP, a `/boot` or a root partition. The medium comes from `/run/medium-seed-dev`, with the disk under a loop device. |
 | `partition` | `systemd-repart` makes the ESP, `/boot` and the LUKS2 root, with the same erase, free space and encryption rules. It copies nothing. The root has a new btrfs, because repart makes no LUKS2 volume without a file system. The move wipes it. There is no copy progress. A failure is logged as for a copy. |
 | `luks`, `tpm2_enroll` | As for a copy. |
-| `mount` | Tests that the empty passphrase opens nothing, unlocks the root, and removes the install key for a TPM-only disk. No keyslot changes after this step. It mounts nothing. |
+| `mount` | Tests that the empty passphrase opens nothing, and unlocks the root. No keyslot changes after this step. It mounts nothing. |
 | `install_os` | Calls `Run(target)` with `more`. Its steps and percentage move the bar. Then it runs `medium-migrate-finish DISK`. |
 | `configure` | Mounts the moved root a second time, at its top level, and applies `ConfigureTarget` to the deployment. Its `/etc` is the `/etc` of the session. Then makes the home directory of the new account. |
 | `post_fixups` | Removes the medium's system extension. Warns that the live account stays, if the medium has no `medium-live-undo` record. |
@@ -443,6 +462,10 @@ sudo env PATH="$PATH" FISHERMAND_IT_DIR=$HOME/tunaos-fishermand/it ./it.test -te
 It builds a fake medium on a loop device (btrfs seed root, ostree deployment). It installs onto a second loop device. It checks the result with independent tools. It needs root, never writes a firmware boot entry, and
 refuses anything that is not a loop device it attached.
 
+`TestIntegrationTPM2RecoveryKey` also needs a TPM 2.0 and
+`FISHERMAND_IT_TPM2=1`. The workflow `fishermand-integration.yml` runs both
+with a software TPM (`swtpm` and the kernel module `tpm_vtpm_proxy`).
+
 ## Test
 
 ```bash
@@ -455,6 +478,14 @@ go test ./internal/varlinkapi -update   # rewrite the golden files
 The golden files are in `fisherman/internal/varlinkapi/testdata/golden/`.
 They pin the bytes of the mock replies. The strict decoders in
 `compat_test.go` copy the gnome-setup Rust types and reject unknown fields.
+
+## Changelog (recovery key slice)
+
+All changes on the wire are additions.
+
+- `complete` has `luksNode` and `recoveryKey`. The install enrols the recovery
+  key itself (tuna-os/installer#502).
+- The bar follows the bytes. Step ids stay frozen.
 
 ## Changelog (migrate slice)
 

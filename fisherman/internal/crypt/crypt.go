@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -72,6 +73,10 @@ type EnrollOpts struct {
 	// WipeSlots are wiped before the new key lands, as
 	// systemd-cryptenroll does.
 	WipeSlots []int64
+	// ReplaceSlot is a recovery key that nobody was shown. It is wiped like
+	// WipeSlots, and it does not count as a passphrase slot: a disk that has
+	// only this one and a TPM slot opens with the TPM for an empty Unlock.
+	ReplaceSlot *int64
 }
 
 // EnrollResult is one enroll call's answer.
@@ -346,12 +351,15 @@ func (e *Enroller) Enroll(ctx context.Context, o EnrollOpts) (EnrollResult, erro
 	if len(o.Unlock.Secret) == 0 {
 		var password, tpm2 bool
 		for _, s := range before {
-			password = password || s.Type == MechPassword
+			password = password || s.Type == MechPassword && (o.ReplaceSlot == nil || s.Number != *o.ReplaceSlot)
 			tpm2 = tpm2 || s.Type == "tpm2"
 		}
 		if tpm2 && !password {
 			o.Unlock = Unlock{TPM2: true}
 		}
+	}
+	if o.ReplaceSlot != nil && !slices.Contains(o.WipeSlots, *o.ReplaceSlot) {
+		o.WipeSlots = append(slices.Clone(o.WipeSlots), *o.ReplaceSlot)
 	}
 	var args []string
 	if len(o.WipeSlots) > 0 {

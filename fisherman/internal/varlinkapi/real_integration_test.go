@@ -274,6 +274,86 @@ func (e *itEnv) leftovers() []string {
 	return left
 }
 
+var luks2Slots = regexp.MustCompile(`(?m)^  \d+: luks2`)
+
+// opens tests key against the keyslots only, never against the TPM.
+func (e *itEnv) opens(volume, key string) bool {
+	_, err := e.try([]byte(key), "cryptsetup", testPassphraseArgs("-", volume)...)
+	return err == nil
+}
+
+// TestIntegrationTPM2RecoveryKey installs with the TPM alone: the disk has the
+// TPM and a recovery key, and both open it. Then it enrols a second key as a
+// frontend does that does not know the one of the install
+// (tuna-os/installer#502). It needs a TPM 2.0 that systemd finds, such as
+// swtpm with the kernel module tpm_vtpm_proxy:
+//
+//	swtpm chardev --vtpm-proxy --tpm2 --tpmstate dir=DIR
+//	FISHERMAND_IT_TPM2=1 ... /path/it.test -test.run IntegrationTPM2 -test.v
+func TestIntegrationTPM2RecoveryKey(t *testing.T) {
+	if os.Getenv("FISHERMAND_IT_TPM2") != "1" {
+		t.Skip("FISHERMAND_IT_TPM2=1 is not set: needs a TPM 2.0")
+	}
+	e := newITEnv(t)
+	e.buildMedium()
+	requireLoop(t, e.medium)
+	requireLoop(t, e.target)
+	ctx := context.Background()
+
+	r, rep := e.real(), &recReporter{}
+	plan := e.plan()
+	plan.Encryption = Encryption{Type: "tpm2_luks"}
+	if err := r.Install(ctx, plan, rep); err != nil {
+		t.Fatalf("Install: %v\nevents:\n%s", err, strings.Join(rep.events, "\n"))
+	}
+	if left := e.leftovers(); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
+	}
+	e.settleTarget()
+
+	check := func(when string, key Secret) {
+		t.Helper()
+		slots, err := r.ListSlots(ctx, rep.node)
+		if err != nil {
+			t.Fatalf("%s: ListSlots: %v", when, err)
+		}
+		types := map[string]int{}
+		for _, s := range slots {
+			types[s.Type]++
+		}
+		if len(slots) != 2 || types[MechPassword] != 1 || types[MechTPM2] != 1 {
+			t.Errorf("%s: slots = %+v, want one key and the TPM", when, slots)
+		}
+		if !e.opens(rep.node, key.Reveal()) {
+			t.Errorf("%s: the recovery key does not open the disk", when)
+		}
+		// headless: a TPM that does not open it fails instead of asking
+		name := "it-tpm-" + filepath.Base(e.dir)
+		if out, err := e.try(nil, itSystemdCryptsetup(), "attach", name, rep.node, "-", "tpm2-device=auto,headless=yes"); err != nil {
+			t.Errorf("%s: the TPM does not open the disk: %v\n%s", when, err, out)
+		} else {
+			e.sh("cryptsetup", "close", name)
+		}
+		if opens, err := r.opensWith(ctx, rep.node, nil); opens || err != nil {
+			t.Errorf("%s: the empty passphrase opens the disk: %v %v", when, opens, err)
+		}
+	}
+	check("after the install", rep.key)
+
+	own, err := r.MakeRecoveryKey(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Enroll(ctx, EnrollParams{Node: e.target, Mechanism: MechRecovery,
+		RecoveryKey: &own, UnlockPassword: ptr(Secret(""))}); err != nil {
+		t.Fatalf("a frontend cannot enrol its own key: %v", err)
+	}
+	check("after a frontend's own key", own)
+	if e.opens(rep.node, rep.key.Reveal()) {
+		t.Error("the key that nobody saw still opens the disk")
+	}
+}
+
 func TestIntegrationInstallEndToEnd(t *testing.T) {
 	e := newITEnv(t)
 	e.buildMedium()
@@ -300,10 +380,13 @@ func TestIntegrationInstallEndToEnd(t *testing.T) {
 
 	e.settleTarget()
 	luks := e.target + "p3"
-	// the keyslots: exactly the passphrase, and the empty passphrase is gone
+	// the keyslots: the passphrase and the recovery key, nothing else
 	dump := e.sh("cryptsetup", "luksDump", luks)
-	if n := len(regexp.MustCompile(`(?m)^  \d+: luks2`).FindAllString(dump, -1)); n != 1 {
-		t.Errorf("%d keyslots, want 1:\n%s", n, dump)
+	if n := len(luks2Slots.FindAllString(dump, -1)); n != 2 {
+		t.Errorf("%d keyslots, want 2:\n%s", n, dump)
+	}
+	if rep.node != luks || !e.opens(luks, rep.key.Reveal()) {
+		t.Errorf("the recovery key does not unlock the root (volume %q)", rep.node)
 	}
 	if _, err := e.try([]byte(itPassphrase), "cryptsetup", "open", "--test-passphrase", "--key-file=-", luks); err != nil {
 		t.Errorf("the passphrase does not unlock the root: %v", err)

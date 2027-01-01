@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### ✨ Added
 
+- **fishermand puts a recovery key on the disk during the install** and returns
+  it in the `complete` event with the encrypted partition (`recoveryKey`,
+  `luksNode`). A disk that only the TPM opened had no second way in until a
+  frontend enrolled one (tuna-os/installer#502). Frontends that enrol their own
+  key keep working. The progress bar now follows the copy.
 - **A systemd-boot install gets the image's distro shim** (#617). When the
   source image ships a shim under `/usr/lib/tunaos/secure-boot/distro/` and a
   signed systemd-boot, the ESP gets shim as the fallback loader and the
