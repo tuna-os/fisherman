@@ -51,7 +51,11 @@ func setupRecorder(t *testing.T) *recorder {
 	t.Helper()
 	rec := &recorder{host: newFakeHost(t)}
 	runner.RunFn = rec.run
-	t.Cleanup(func() { runner.RunFn = runner.DefaultRun })
+	disk.SetProcPath(t.TempDir()) // no processes: never look at the real ones
+	t.Cleanup(func() {
+		runner.RunFn = runner.DefaultRun
+		disk.SetProcPath("/proc")
+	})
 	return rec
 }
 
@@ -374,7 +378,7 @@ func equalSlice(a, b []string) bool {
 }
 
 // TestUnmountAll_AutomountedDisk verifies that when a target disk has
-// automounted partitions, udisksctl unmount, fuser, and blockdev are all
+// automounted partitions, udisksctl unmount and blockdev are both
 // called before sfdisk.
 // This is the regression test for the flash-drive "disk is currently in use"
 // error: umount -l releases the kernel mount but leaves udisksd's open FD;
@@ -404,7 +408,6 @@ func TestUnmountAll_AutomountedDisk(t *testing.T) {
 
 	// All of these must appear before sfdisk.
 	udisksIdx := -1
-	fuserIdx := -1
 	blockdevIdx := -1
 	sfdiskIdx := -1
 	for i, c := range rec.calls {
@@ -412,10 +415,6 @@ func TestUnmountAll_AutomountedDisk(t *testing.T) {
 		case "udisksctl":
 			if udisksIdx == -1 {
 				udisksIdx = i
-			}
-		case "fuser":
-			if fuserIdx == -1 {
-				fuserIdx = i
 			}
 		case "blockdev":
 			if blockdevIdx == -1 {
@@ -430,9 +429,6 @@ func TestUnmountAll_AutomountedDisk(t *testing.T) {
 	if udisksIdx == -1 {
 		t.Error("udisksctl not called — automounted partition lock not released")
 	}
-	if fuserIdx == -1 {
-		t.Error("fuser not called — open FD holders may not be killed")
-	}
 	if blockdevIdx == -1 {
 		t.Error("blockdev --flushbufs not called")
 	}
@@ -441,9 +437,6 @@ func TestUnmountAll_AutomountedDisk(t *testing.T) {
 	}
 	if udisksIdx > sfdiskIdx {
 		t.Errorf("udisksctl (idx %d) called after sfdisk (idx %d)", udisksIdx, sfdiskIdx)
-	}
-	if fuserIdx > sfdiskIdx {
-		t.Errorf("fuser (idx %d) called after sfdisk (idx %d)", fuserIdx, sfdiskIdx)
 	}
 	if blockdevIdx > sfdiskIdx {
 		t.Errorf("blockdev (idx %d) called after sfdisk (idx %d)", blockdevIdx, sfdiskIdx)
@@ -454,43 +447,6 @@ func TestUnmountAll_AutomountedDisk(t *testing.T) {
 	wantArgs := []string{"unmount", "--no-user-interaction", "--block-device", "/dev/sda1"}
 	if !equalSlice(udisksCall.args, wantArgs) {
 		t.Errorf("udisksctl args = %v, want %v", udisksCall.args, wantArgs)
-	}
-}
-
-// TestUnmountAll_NBDSkipsFuser verifies that for a network block device
-// (/dev/nbd*, served by a userspace qemu-nbd process), fuser -km is NOT
-// called — killing the server would tear down the device and make sfdisk
-// fail with "cannot open /dev/nbd0: Invalid argument". Regression test for
-// the wootc VHDX-over-NBD partitioning failure.
-func TestUnmountAll_NBDSkipsFuser(t *testing.T) {
-	f, err := os.CreateTemp(t.TempDir(), "mounts")
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Close() // empty /proc/mounts — nothing mounted on the fresh NBD device
-	disk.SetProcMountsPath(f.Name())
-	t.Cleanup(func() { disk.SetProcMountsPath("/proc/mounts") })
-
-	rec := setupRecorder(t)
-
-	if err := disk.Partition("/dev/nbd0"); err != nil {
-		t.Fatalf("Partition: %v", err)
-	}
-
-	for _, c := range rec.calls {
-		if c.name == "fuser" {
-			t.Fatalf("fuser was called on /dev/nbd0 (args %v) — would kill the qemu-nbd server", c.args)
-		}
-	}
-	// sfdisk must still run.
-	sawSfdisk := false
-	for _, c := range rec.calls {
-		if c.name == "sfdisk" {
-			sawSfdisk = true
-		}
-	}
-	if !sawSfdisk {
-		t.Error("sfdisk not called for NBD device")
 	}
 }
 

@@ -64,7 +64,7 @@ func TestCheckHalted_RefusesPipelineAllowsTeardown(t *testing.T) {
 
 	allowed := [][]string{
 		{"umount", "-Rl", "/mnt"},
-		{"fuser", "-km", "/dev/mapper/x"},
+		{"kill", "-KILL", "4242"},
 		{"blockdev", "--flushbufs", "/dev/mapper/x"},
 		{"udevadm", "settle"},
 		{"cryptsetup", "luksClose", "x"},

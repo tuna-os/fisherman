@@ -30,7 +30,12 @@ func setupRecorder(t *testing.T) *recorder {
 	t.Helper()
 	rec := &recorder{}
 	runner.RunFn = rec.run
-	t.Cleanup(func() { runner.RunFn = runner.DefaultRun })
+	oldKill := post.KillHoldersFn
+	post.KillHoldersFn = func(dev string) { _ = rec.run(nil, "killHolders", dev) }
+	t.Cleanup(func() {
+		runner.RunFn = runner.DefaultRun
+		post.KillHoldersFn = oldKill
+	})
 	return rec
 }
 
@@ -146,7 +151,7 @@ func TestCleanup_WithLUKS(t *testing.T) {
 
 	c.Run()
 
-	// Expect: umount /mnt/target, fuser -km, blockdev --flushbufs, udevadm settle,
+	// Expect: umount /mnt/target, killHolders, blockdev --flushbufs, udevadm settle,
 	// then cryptsetup luksClose fisherman-root.
 	if len(rec.calls) < 5 {
 		t.Fatalf("expected at least 5 calls, got %d: %v", len(rec.calls), rec.calls)
@@ -163,11 +168,11 @@ func TestCleanup_WithLUKS(t *testing.T) {
 		callNames[i] = call.name
 	}
 
-	// Should have fuser, blockdev, udevadm before cryptsetup
-	var fuserIdx, blockdevIdx, udevadmIdx, cryptsetupIdx int
+	// Should have killHolders, blockdev, udevadm before cryptsetup
+	var killIdx, blockdevIdx, udevadmIdx, cryptsetupIdx int
 	for i, name := range callNames {
-		if name == "fuser" {
-			fuserIdx = i
+		if name == "killHolders" {
+			killIdx = i
 		}
 		if name == "blockdev" {
 			blockdevIdx = i
@@ -180,13 +185,13 @@ func TestCleanup_WithLUKS(t *testing.T) {
 		}
 	}
 
-	if fuserIdx == 0 || blockdevIdx == 0 || udevadmIdx == 0 || cryptsetupIdx == 0 {
-		t.Errorf("missing cleanup calls: fuser=%d blockdev=%d udevadm=%d cryptsetup=%d",
-			fuserIdx, blockdevIdx, udevadmIdx, cryptsetupIdx)
+	if killIdx == 0 || blockdevIdx == 0 || udevadmIdx == 0 || cryptsetupIdx == 0 {
+		t.Errorf("missing cleanup calls: killHolders=%d blockdev=%d udevadm=%d cryptsetup=%d",
+			killIdx, blockdevIdx, udevadmIdx, cryptsetupIdx)
 	}
-	if fuserIdx > cryptsetupIdx || blockdevIdx > cryptsetupIdx || udevadmIdx > cryptsetupIdx {
-		t.Errorf("cleanup sequence out of order: fuser=%d blockdev=%d udevadm=%d cryptsetup=%d (cryptsetup must be last)",
-			fuserIdx, blockdevIdx, udevadmIdx, cryptsetupIdx)
+	if killIdx > cryptsetupIdx || blockdevIdx > cryptsetupIdx || udevadmIdx > cryptsetupIdx {
+		t.Errorf("cleanup sequence out of order: killHolders=%d blockdev=%d udevadm=%d cryptsetup=%d (cryptsetup must be last)",
+			killIdx, blockdevIdx, udevadmIdx, cryptsetupIdx)
 	}
 
 	luksClose := rec.calls[cryptsetupIdx]
@@ -225,7 +230,7 @@ func TestCleanup_HostPostRemovalsHappenAfterUnmountsAndLUKS(t *testing.T) {
 	firstRemoveIdx := -1
 	for i, call := range rec.calls {
 		switch call.name {
-		case "umount", "cryptsetup", "fuser", "blockdev", "udevadm":
+		case "umount", "cryptsetup", "killHolders", "blockdev", "udevadm":
 			if i > lastTeardownIdx {
 				lastTeardownIdx = i
 			}
