@@ -419,19 +419,52 @@ func TestMigrateNotSupported(t *testing.T) {
 	}
 }
 
-// TestMigrateSystemdBootMedium: Check says yes, but medium-migrate-finish
-// refuses a medium with no /boot, after the move. Such a medium is copied.
-func TestMigrateSystemdBootMedium(t *testing.T) {
-	fx := newMigrateFixture(t, false)
-	table, _ := fx.cmd.sfdisk("/dev/fakemed")
-	fx.real.Sfdisk = func(context.Context, string) ([]byte, error) {
-		return []byte(strings.Replace(string(table), "BC13C2FF-59E6-4262-A352-B275FD6F7172", "0FC63DAF-8483-4772-8E79-3D69D8477DE4", 1)), nil
+// TestMigrateMediumLayout: a medium with an ESP and no /boot (systemd-boot)
+// moves. medium-migrate-finish refuses one with no ESP, but only
+// after the move, so such a medium is copied.
+func TestMigrateMediumLayout(t *testing.T) {
+	const boot, root = "BC13C2FF-59E6-4262-A352-B275FD6F7172", "0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+	table, _ := newMigrateFixture(t, false).cmd.sfdisk("/dev/fakemed")
+	if !strings.Contains(string(table), boot) {
+		t.Fatalf("the medium has no /boot:\n%s", table)
 	}
-	if m, err := fx.real.willMigrate(context.Background()); m != nil || err != nil {
-		t.Errorf("willMigrate = %+v, %v", m, err)
+	for name, tc := range map[string]struct {
+		table string
+		want  string
+	}{
+		"systemd-boot": {strings.Replace(string(table), boot, root, 1), handoff.ModeMigrate},
+		"no ESP":       {strings.Replace(string(table), "C12A7328-F81F-11D2-BA4B-00A0C93EC93B", boot, 1), handoff.ModeReboot},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := newMigrateFixture(t, false)
+			fx.real.Sfdisk = func(context.Context, string) ([]byte, error) { return []byte(tc.table), nil }
+			m, err := fx.real.willMigrate(context.Background())
+			if err != nil || (m != nil) != (tc.want == handoff.ModeMigrate) {
+				t.Errorf("willMigrate = %+v, %v", m, err)
+			}
+			if d, _ := fx.real.DecideHandoff(context.Background()); d.Mode != tc.want {
+				t.Errorf("decision = %+v", d)
+			}
+		})
 	}
-	if d, _ := fx.real.DecideHandoff(context.Background()); d.Mode != handoff.ModeReboot {
-		t.Errorf("decision = %+v", d)
+}
+
+// TestLiveSessionUndone: the record is in the /var of ostree or of composefs.
+func TestLiveSessionUndone(t *testing.T) {
+	for dir, want := range map[string]bool{
+		"ostree/deploy/default/var": true, "state/os/default/var": true, "elsewhere/var": false,
+	} {
+		c := &installRun{work: t.TempDir()}
+		undo := filepath.Join(c.mnt("root"), dir, "lib/medium-live/undo")
+		if err := os.MkdirAll(undo, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(undo, "complete"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.liveSessionUndone(); got != want {
+			t.Errorf("%s: liveSessionUndone = %v", dir, got)
+		}
 	}
 }
 

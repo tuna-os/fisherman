@@ -158,9 +158,10 @@ type seedMedium struct {
 	disk  string          // its disk, or the loop device medium-sr0 puts on a CD
 	under map[string]bool // every device below the seed, a Ventoy stick included
 	table repart.Table
-	// grub: one ESP and one /boot, the only layout medium-migrate-finish can
-	// make bootable. It refuses any other one only after the move.
-	grub bool
+	// bootable: one ESP, and one /boot (GRUB) or none (systemd-boot). These are
+	// the layouts that medium-migrate-finish can make bootable. It refuses any
+	// other one only after the move.
+	bootable bool
 }
 
 // seedMedium reads the medium from the file that the initrd wrote. With the
@@ -217,7 +218,7 @@ func (r Real) seedMedium(ctx context.Context) (*seedMedium, error) {
 			boots++
 		}
 	}
-	m.grub = esps == 1 && boots == 1
+	m.bootable = esps == 1 && boots <= 1
 	return m, nil
 }
 
@@ -300,7 +301,7 @@ func (r Real) willMigrate(ctx context.Context) (medium *seedMedium, err error) {
 	if err != nil {
 		return nil, &mediumError{err}
 	}
-	if !m.grub {
+	if !m.bootable {
 		return nil, nil
 	}
 	return m, nil
@@ -512,8 +513,13 @@ func (c *installRun) liveFixups(context.Context) error {
 // changed. The first start from the disk then removes the live account and its
 // settings (medium-live-undo in tunaOS). A medium without it leaves them.
 func (c *installRun) liveSessionUndone() bool {
-	found, err := filepath.Glob(filepath.Join(c.mnt("root"), "ostree/deploy/*/var/lib/medium-live/undo/complete"))
-	return err == nil && len(found) > 0
+	for _, v := range []string{"ostree/deploy/*/var", "state/os/*/var"} { // ostree, composefs
+		found, err := filepath.Glob(filepath.Join(c.mnt("root"), v, "lib/medium-live/undo/complete"))
+		if err == nil && len(found) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *installRun) liveBootloader(context.Context) error {

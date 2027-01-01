@@ -373,8 +373,8 @@ all of these are true. Otherwise it copies the medium, as above:
 - `Check()` on `/run/tunaos/io.tunaos.Install.Migrate` replies
   `supported: true`. fishermand never decides from btrfs alone.
 - `/usr/libexec/medium-migrate-finish` exists.
-- The medium has one ESP and one `/boot`. The finish script refuses each
-  other layout, but only after the move.
+- The medium has one ESP, and one `/boot` (GRUB) or none (systemd-boot). The
+  finish script refuses each other layout, but only after the move.
 
 When the service is there but `Check()` fails, the install warns and copies
 the medium. `Probe` then says `reboot` for the rest of this boot, unless a
@@ -385,7 +385,7 @@ The step ids and their order do not change. This is what each step does:
 | Step | What it does |
 |---|---|
 | `validate_device` | As for a copy. Also refuses what can fail only after the move: a user name that the live system has, and free space on a disk that already has an ESP, a `/boot` or a root partition. The medium comes from `/run/medium-seed-dev`, with the disk under a loop device. |
-| `partition` | `systemd-repart` makes the ESP, `/boot` and the LUKS2 root, with the same erase, free space and encryption rules. It copies nothing. The root has a new btrfs, because repart makes no LUKS2 volume without a file system. The move wipes it. There is no copy progress. A failure is logged as for a copy. |
+| `partition` | `systemd-repart` makes the ESP, `/boot` if the medium has one, and the LUKS2 root, with the same erase, free space and encryption rules. It copies nothing. The root has a new btrfs, because repart makes no LUKS2 volume without a file system. The move wipes it. There is no copy progress. A failure is logged as for a copy. |
 | `luks`, `tpm2_enroll` | As for a copy. |
 | `mount` | Tests that the empty passphrase opens nothing, unlocks the root, and removes the install key for a TPM-only disk. No keyslot changes after this step. It mounts nothing. |
 | `install_os` | Calls `Run(target)` with `more`. Its steps and percentage move the bar. Then it runs `medium-migrate-finish DISK`. |
