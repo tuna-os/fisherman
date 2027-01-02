@@ -227,6 +227,10 @@ fuzz-recipe FUZZTIME="30s":
 fuzz-mediainput FUZZTIME="30s":
   cd fisherman && go test -run '^$' -fuzz '^FuzzParseMediaInput$' -fuzztime "{{ FUZZTIME }}" ./internal/mediainput
 
+# Fuzz the receipt verifier for a bounded time (no real disk/VM required).
+fuzz-receipt FUZZTIME="30s":
+  cd fisherman && go test -run '^$' -fuzz '^FuzzEvaluate$' -fuzztime "{{ FUZZTIME }}" ./internal/receipt
+
 # Mutation-test internal/postfix (no real disk/VM required). Fails below the
 # efficacy threshold in fisherman/.gremlins.yaml.
 mutation-postfix:
