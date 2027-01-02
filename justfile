@@ -227,6 +227,11 @@ fuzz-recipe FUZZTIME="30s":
 fuzz-mediainput FUZZTIME="30s":
   cd fisherman && go test -run '^$' -fuzz '^FuzzParseMediaInput$' -fuzztime "{{ FUZZTIME }}" ./internal/mediainput
 
+# Fuzz the Varlink frame reader and call decoder for a bounded time (no real disk/VM required).
+fuzz-varlink FUZZTIME="30s":
+  cd fisherman && go test -run '^$' -fuzz '^FuzzReadFrame$' -fuzztime "{{ FUZZTIME }}" ./internal/varlink
+  cd fisherman && go test -run '^$' -fuzz '^FuzzCallDecode$' -fuzztime "{{ FUZZTIME }}" ./internal/varlink
+
 # Fuzz the receipt verifier for a bounded time (no real disk/VM required).
 fuzz-receipt FUZZTIME="30s":
   cd fisherman && go test -run '^$' -fuzz '^FuzzEvaluate$' -fuzztime "{{ FUZZTIME }}" ./internal/receipt
