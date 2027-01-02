@@ -16,7 +16,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	"github.com/tuna-os/fisherman/internal/post"
 )
 
 // LiveEntry is the boot entry name of the live medium, and LiveKarg the
@@ -420,6 +423,25 @@ func EnsureLUKSOpts(entriesDir, luksUUID, rootUUID string, tpm2 bool) ([]string,
 	return touched, nil
 }
 
+// vconsoleKeymap is the KEYMAP of the first deployment whose
+// /etc/vconsole.conf sets one, or "".
+func vconsoleKeymap(deployments []string) string {
+	for _, d := range deployments {
+		b, err := os.ReadFile(filepath.Join(d, "etc", "vconsole.conf"))
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "KEYMAP="); ok {
+				if v = strings.Trim(strings.TrimSpace(v), `"'`); v != "" && !strings.ContainsAny(v, " \t") {
+					return v
+				}
+			}
+		}
+	}
+	return ""
+}
+
 // hasRootKarg reports whether a BLS options line has a root= kernel argument
 // (rootflags=, rootfstype= and the like are other kargs).
 func hasRootKarg(options string) bool {
@@ -573,6 +595,21 @@ func Apply(ctx context.Context, opts Options, run Runner) (Report, error) {
 				rep.Entries = append(rep.Entries, rel)
 			} else {
 				rep.Entries = append(rep.Entries, e)
+			}
+		}
+		if keymap := vconsoleKeymap(deployments); keymap != "" {
+			keyed, err := post.EnsureKernelArgsInDir(opts.entriesDir(), []string{"rd.vconsole.keymap=" + keymap})
+			if err != nil {
+				return rep, err
+			}
+			for _, e := range keyed {
+				rel, err := filepath.Rel(opts.Root, e)
+				if err != nil {
+					rel = e
+				}
+				if !slices.Contains(rep.Entries, rel) {
+					rep.Entries = append(rep.Entries, rel)
+				}
 			}
 		}
 		for _, d := range deployments {
