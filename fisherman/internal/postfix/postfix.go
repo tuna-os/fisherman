@@ -420,6 +420,86 @@ func EnsureLUKSOpts(entriesDir, luksUUID, rootUUID string, tpm2 bool) ([]string,
 	return touched, nil
 }
 
+// vconsoleKeymap is the KEYMAP of the first deployment whose
+// /etc/vconsole.conf sets one, or "".
+func vconsoleKeymap(deployments []string) string {
+	for _, d := range deployments {
+		b, err := os.ReadFile(filepath.Join(d, "etc", "vconsole.conf"))
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "KEYMAP="); ok {
+				if v = strings.Trim(strings.TrimSpace(v), `"'`); v != "" && !strings.ContainsAny(v, " \t") {
+					return v
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// EnsureKernelArg sets key=value on every options line of every non-UKI entry,
+// replacing an existing key=, and returns the entries it changed. The initramfs
+// reads rd.vconsole.keymap before the installed /etc/vconsole.conf is
+// available, so the LUKS prompt needs it here.
+func EnsureKernelArg(entriesDir, key, value string) ([]string, error) {
+	entries, err := filepath.Glob(filepath.Join(entriesDir, "*.conf"))
+	if err != nil {
+		return nil, err
+	}
+	arg := key + "=" + value
+	var touched []string
+	for _, e := range entries {
+		b, err := os.ReadFile(e)
+		if err != nil {
+			return nil, err
+		}
+		if hasLinux, hasEFI := classifyEntry(string(b)); hasEFI && !hasLinux {
+			continue
+		}
+		var out []string
+		changed := false
+		for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+			if strings.HasPrefix(l, "options ") {
+				var toks []string
+				seen := false
+				for _, f := range strings.Fields(l) {
+					if strings.HasPrefix(f, key+"=") {
+						if f != arg || seen {
+							changed = true
+						}
+						if !seen {
+							toks = append(toks, arg)
+						}
+						seen = true
+						continue
+					}
+					toks = append(toks, f)
+				}
+				if !seen {
+					toks = append(toks, arg)
+					changed = true
+				}
+				l = strings.Join(toks, " ")
+			}
+			out = append(out, l)
+		}
+		if !changed {
+			continue
+		}
+		fi, err := os.Stat(e)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(e, []byte(strings.Join(out, "\n")+"\n"), fi.Mode().Perm()); err != nil {
+			return nil, err
+		}
+		touched = append(touched, e)
+	}
+	return touched, nil
+}
+
 // hasRootKarg reports whether a BLS options line has a root= kernel argument
 // (rootflags=, rootfstype= and the like are other kargs).
 func hasRootKarg(options string) bool {
@@ -573,6 +653,11 @@ func Apply(ctx context.Context, opts Options, run Runner) (Report, error) {
 				rep.Entries = append(rep.Entries, rel)
 			} else {
 				rep.Entries = append(rep.Entries, e)
+			}
+		}
+		if keymap := vconsoleKeymap(deployments); keymap != "" {
+			if _, err := EnsureKernelArg(opts.entriesDir(), "rd.vconsole.keymap", keymap); err != nil {
+				return rep, err
 			}
 		}
 		for _, d := range deployments {

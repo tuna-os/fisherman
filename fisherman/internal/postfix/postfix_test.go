@@ -674,3 +674,27 @@ func TestCheckMachineIDSymlink(t *testing.T) {
 		t.Errorf("symlink machine-id must be treated as pristine, got %v", err)
 	}
 }
+
+// The unlock prompt runs in the initramfs, before the installed
+// /etc/vconsole.conf can be read: the keymap the passphrase was typed with
+// must be on the kernel command line (tuna-os/fisherman#634).
+func TestApplyCarriesVconsoleKeymapToEntries(t *testing.T) {
+	root := copyTree(t, "systemd")
+	dep := filepath.Join(root, "ostree", "deploy", "fedora", "deploy", "def456.0")
+	if err := os.WriteFile(filepath.Join(dep, "etc", "vconsole.conf"), []byte("KEYMAP=\"fr\"\nXKBLAYOUT=fr\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Target: mountTree(root, "systemd"), UUIDMap: uuidMap(), LUKSUUID: luks, Disk: "/dev/vda", ESPPArt: "1"}
+	for i := 0; i < 2; i++ {
+		if _, err := Apply(context.Background(), opts, (&fakeRunner{}).Run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(root, "efi", "loader", "entries", "ostree-1-sd.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), "rd.vconsole.keymap=fr"); n != 1 {
+		t.Errorf("rd.vconsole.keymap=fr appears %d times, want 1:\n%s", n, b)
+	}
+}
