@@ -244,3 +244,32 @@ func TestEnsureKernelArgs(t *testing.T) {
 		t.Error("no error without BLS entries")
 	}
 }
+
+func TestEnsureKernelArgsInDir(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	dup := write("dup.conf", "title a\nlinux /vmlinuz\noptions quiet rd.vconsole.keymap=us ro rd.vconsole.keymap=de\n")
+	const ukiBody = "title u\nefi /EFI/Linux/u.efi\noptions quiet\n"
+	uki := write("uki.conf", ukiBody)
+
+	got, err := post.EnsureKernelArgsInDir(dir, []string{"rd.vconsole.keymap=fr"})
+	if err != nil || len(got) != 1 || got[0] != dup {
+		t.Fatalf("changed = %v, err = %v; want only %s", got, err, dup)
+	}
+	b, _ := os.ReadFile(dup)
+	if want := "options quiet rd.vconsole.keymap=fr ro\n"; !strings.Contains(string(b), want) {
+		t.Errorf("want %q in:\n%s", want, b)
+	}
+	if b, _ := os.ReadFile(uki); string(b) != ukiBody {
+		t.Errorf("UKI entry modified:\n%s", b)
+	}
+	if got, err := post.EnsureKernelArgsInDir(dir, []string{"rd.vconsole.keymap=fr"}); err != nil || len(got) != 0 {
+		t.Errorf("second run changed %v, err = %v", got, err)
+	}
+}

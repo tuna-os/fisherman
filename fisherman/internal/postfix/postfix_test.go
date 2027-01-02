@@ -698,3 +698,52 @@ func TestApplyCarriesVconsoleKeymapToEntries(t *testing.T) {
 		t.Errorf("rd.vconsole.keymap=fr appears %d times, want 1:\n%s", n, b)
 	}
 }
+
+// A keymap that changes between runs replaces the old one, and the entry that
+// got only that edit (LUKS args already there) is still reported.
+func TestApplyReplacesVconsoleKeymapAndReportsEntry(t *testing.T) {
+	root := copyTree(t, "systemd")
+	vc := filepath.Join(root, "ostree", "deploy", "fedora", "deploy", "def456.0", "etc", "vconsole.conf")
+	opts := Options{Target: mountTree(root, "systemd"), UUIDMap: uuidMap(), LUKSUUID: luks, Disk: "/dev/vda", ESPPArt: "1"}
+	for _, km := range []string{"us", "fr"} {
+		if err := os.WriteFile(vc, []byte("KEYMAP="+km+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := Apply(context.Background(), opts, (&fakeRunner{}).Run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if km == "fr" && !slices.Equal(rep.Entries, []string{"efi/loader/entries/ostree-1-sd.conf"}) {
+			t.Errorf("Entries = %v, want the keymap-only entry", rep.Entries)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(root, "efi", "loader", "entries", "ostree-1-sd.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "rd.vconsole.keymap=us") || strings.Count(string(b), "rd.vconsole.keymap=") != 1 || !strings.Contains(string(b), "rd.vconsole.keymap=fr") {
+		t.Errorf("want exactly rd.vconsole.keymap=fr:\n%s", b)
+	}
+}
+
+func TestApplyLeavesEntriesWithoutKeymap(t *testing.T) {
+	for name, conf := range map[string]string{"absent": "", "empty": "KEYMAP=\n", "spaced": "KEYMAP=a b\n"} {
+		t.Run(name, func(t *testing.T) {
+			root := copyTree(t, "systemd")
+			if conf != "" {
+				vc := filepath.Join(root, "ostree", "deploy", "fedora", "deploy", "def456.0", "etc", "vconsole.conf")
+				if err := os.WriteFile(vc, []byte(conf), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opts := Options{Target: mountTree(root, "systemd"), UUIDMap: uuidMap(), LUKSUUID: luks, Disk: "/dev/vda", ESPPArt: "1"}
+			if _, err := Apply(context.Background(), opts, (&fakeRunner{}).Run); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := os.ReadFile(filepath.Join(root, "efi", "loader", "entries", "ostree-1-sd.conf"))
+			if strings.Contains(string(b), "rd.vconsole.keymap") {
+				t.Errorf("keymap karg added:\n%s", b)
+			}
+		})
+	}
+}

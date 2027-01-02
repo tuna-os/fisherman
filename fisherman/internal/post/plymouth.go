@@ -58,6 +58,51 @@ func EnsureKernelArgs(sysroot string, args []string) (int, error) {
 	return total, nil
 }
 
+// EnsureKernelArgsInDir is EnsureKernelArgs for one entries directory. It
+// returns the entries it changed and skips a UKI entry (efi or uki, no linux):
+// its command line is sealed. No entry at all is not an error.
+func EnsureKernelArgsInDir(dir string, args []string) ([]string, error) {
+	entries, err := filepath.Glob(filepath.Join(dir, "*.conf"))
+	if err != nil {
+		return nil, err
+	}
+	var touched []string
+	for _, entry := range entries {
+		data, err := os.ReadFile(entry)
+		if err != nil {
+			return touched, fmt.Errorf("patching %s: %w", entry, err)
+		}
+		if isUKIEntry(string(data)) {
+			continue
+		}
+		changed, err := ensureArgsInEntry(entry, args)
+		if err != nil {
+			return touched, fmt.Errorf("patching %s: %w", entry, err)
+		}
+		if changed {
+			touched = append(touched, entry)
+		}
+	}
+	return touched, nil
+}
+
+func isUKIEntry(text string) bool {
+	var hasLinux, hasEFI bool
+	for _, l := range strings.Split(text, "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 {
+			continue
+		}
+		switch f[0] {
+		case "linux":
+			hasLinux = true
+		case "efi", "uki":
+			hasEFI = true
+		}
+	}
+	return hasEFI && !hasLinux
+}
+
 // ensureArgsInEntry modifies a single BLS entry file to include args on its
 // options line. Returns true if the file was changed.
 func ensureArgsInEntry(path string, args []string) (bool, error) {
@@ -79,17 +124,27 @@ func ensureArgsInEntry(path string, args []string) (bool, error) {
 		for _, arg := range args {
 			key, _, hasValue := strings.Cut(arg, "=")
 			present := false
-			for j, tok := range tokens {
+			kept := tokens[:0:0]
+			for _, tok := range tokens {
+				if hasValue && strings.HasPrefix(tok, key+"=") {
+					if present {
+						// A duplicate key is collapsed into the first.
+						replaced = true
+						continue
+					}
+					if tok != arg {
+						replaced = true
+					}
+					present = true
+					kept = append(kept, arg)
+					continue
+				}
 				if tok == arg {
 					present = true
-					break
 				}
-				if hasValue && strings.HasPrefix(tok, key+"=") {
-					tokens[j] = arg
-					present, replaced = true, true
-					break
-				}
+				kept = append(kept, tok)
 			}
+			tokens = kept
 			if !present {
 				toAdd = append(toAdd, arg)
 			}
